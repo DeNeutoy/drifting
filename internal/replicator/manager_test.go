@@ -1,0 +1,76 @@
+package replicator
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"sync"
+	"testing"
+
+	"github.com/DeNeutoy/drifting/internal/store"
+)
+
+type fakeUploader struct {
+	mu      sync.Mutex
+	uploads map[string][]byte
+}
+
+func (f *fakeUploader) UploadFile(_ context.Context, key string, localPath string, _ string) error {
+	data, err := os.ReadFile(localPath)
+	if err != nil {
+		return err
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.uploads == nil {
+		f.uploads = make(map[string][]byte)
+	}
+	f.uploads[key] = data
+	return nil
+}
+
+func TestStopCheckpointsAndUploadsFinalDB(t *testing.T) {
+	dir := t.TempDir()
+	sessDir := filepath.Join(dir, "sess-42")
+	dbPath := filepath.Join(sessDir, "trace.db")
+
+	db, err := store.Open(dbPath)
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	if err := db.InsertLogs([]store.LogRecord{{TimestampNS: 100, Body: "hello"}}); err != nil {
+		t.Fatalf("insert log: %v", err)
+	}
+	if err := store.WriteMeta(sessDir, store.RunMeta{ThreadID: "t1", RunID: "sess-42", Status: "finished"}); err != nil {
+		t.Fatalf("write meta: %v", err)
+	}
+	db.Close()
+
+	mgr := NewManager("", "", "", "")
+	up := &fakeUploader{}
+	mgr.SetUploader(up)
+
+	if err := mgr.Start("sess-42", dbPath, "traces/sess-42"); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	if mgr.ActiveCount() != 1 {
+		t.Fatalf("expected ActiveCount=1, got %d", mgr.ActiveCount())
+	}
+
+	if err := mgr.Stop("sess-42"); err != nil {
+		t.Fatalf("Stop: %v", err)
+	}
+	if mgr.ActiveCount() != 0 {
+		t.Fatalf("expected ActiveCount=0, got %d", mgr.ActiveCount())
+	}
+
+	if _, ok := up.uploads["traces/sess-42/trace.db"]; !ok {
+		t.Fatalf("expected finalized trace.db upload, got keys: %v", up.uploads)
+	}
+	if _, ok := up.uploads["traces/sess-42/meta.json"]; !ok {
+		t.Fatalf("expected finalized meta.json upload")
+	}
+	if _, err := os.Stat(filepath.Join(sessDir, ".done")); err != nil {
+		t.Fatalf("expected .done sentinel to exist: %v", err)
+	}
+}
