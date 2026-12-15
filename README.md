@@ -168,7 +168,7 @@ drifting daemon [--otlp-addr 127.0.0.1:4318] [--session-timeout 2m] [--config PA
 drifting tail [--dir DIR] [--bucket BKT --prefix PFX] [--thread ID] [--run ID] [--only all|spans|logs]
 
 # List runs with status, duration, lineage, size, and remote bucket (local or S3)
-drifting ls [--dir DIR] [--thread ID] [--remote] [--bucket BKT --prefix PFX]
+drifting ls [dir|s3://...] [--dir DIR] [--remote] [--thread ID]
 
 # Inspect a run in the terminal (by run ID, thread, local .db path, or s3:// URI)
 drifting show <run_id|thread/run|path|s3://...> | --thread ID [--only all|spans|logs] [--artifact KEY]

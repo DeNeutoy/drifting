@@ -60,3 +60,26 @@ func TestResolveS3Targets(t *testing.T) {
 		}
 	}
 }
+
+func TestNormalizeBucketAndPrefix(t *testing.T) {
+	tests := []struct {
+		rawBucket, explicitPrefix string
+		wantBucket, wantPrefix    string
+	}{
+		{"drifting-test", "", "drifting-test", ""},
+		{"drifting-test", "sessions", "drifting-test", "sessions"},
+		{"s3://drifting-test", "", "drifting-test", ""},
+		{"s3://drifting-test/", "", "drifting-test", ""},
+		{"s3://drifting-test/sessions/", "", "drifting-test", "sessions"},
+		{"s3://drifting-test/team/evals/", "", "drifting-test", "team/evals"},
+		{"s3://drifting-test/sessions/", "override", "drifting-test", "override"},
+	}
+
+	for _, tc := range tests {
+		gb, gp := NormalizeBucketAndPrefix(tc.rawBucket, tc.explicitPrefix)
+		if gb != tc.wantBucket || gp != tc.wantPrefix {
+			t.Errorf("NormalizeBucketAndPrefix(%q, %q) = (%q, %q), want (%q, %q)",
+				tc.rawBucket, tc.explicitPrefix, gb, gp, tc.wantBucket, tc.wantPrefix)
+		}
+	}
+}

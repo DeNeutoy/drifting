@@ -89,7 +89,7 @@ export DRIFTING_S3_PREFIX=sessions
 Then list or tail runs from another machine:
 
 ```bash
-drifting ls --remote --bucket my-drifting-bucket --prefix sessions
+drifting ls s3://my-drifting-bucket/sessions/
 drifting tail --bucket my-drifting-bucket --prefix sessions
 drifting tail --bucket my-drifting-bucket --prefix sessions --thread fix-auth-bug
 ```

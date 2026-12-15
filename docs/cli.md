@@ -5,7 +5,7 @@ Usage:
   drifting run        [--thread ID] [--parent RUN_ID] [--prefix PFX] [--no-git] [--quiet] -- <cmd...>
   drifting daemon     [--otlp-addr 127.0.0.1:4318] [--session-timeout 2m] [--config PATH]
   drifting tail       [--dir DIR] [--bucket BKT --prefix PFX] [--thread ID] [--run ID] [--only all|spans|logs]
-  drifting ls         [--dir DIR] [--thread ID] [--remote] [--bucket BKT --prefix PFX]
+  drifting ls         [dir|s3://...] [--dir DIR] [--remote] [--thread ID]
   drifting show       <run_id|thread/run|path|s3://...> | --thread ID [--only all|spans|logs] [--artifact KEY]
   drifting export     <run_id|thread/run|path|s3://...> [--format perfetto] [-o trace.json]
   drifting configure  [--show] [--bucket BKT --region REG] [--local]
@@ -91,7 +91,9 @@ List local or S3 runs with thread, run ID, status (including non-zero exit code 
 
 ```bash
 drifting ls [--dir DIR] [--thread ID]
-drifting ls --remote [--thread ID] [--bucket BKT --prefix PFX --region REG]
+drifting ls --remote [--thread ID]
+drifting ls s3://my-bucket/sessions/ [--thread ID]
+drifting ls --dir s3://my-bucket/sessions/ [--thread ID]
 ```
 
 ---

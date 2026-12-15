@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/DeNeutoy/drifting/internal/config"
+	"github.com/DeNeutoy/drifting/internal/syncer"
 )
 
 func runConfigure(args []string) error {
@@ -51,8 +52,12 @@ func runConfigure(args []string) error {
 			cfg.Endpoint = ""
 		}
 		if *bucket != "" {
+			normBucket, normPrefix := syncer.NormalizeBucketAndPrefix(*bucket, *prefix)
 			cfg.StorageType = "s3"
-			cfg.Bucket = strings.TrimSpace(*bucket)
+			cfg.Bucket = normBucket
+			if normPrefix != "" {
+				cfg.Prefix = normPrefix
+			}
 		}
 		if *region != "" {
 			cfg.Region = strings.TrimSpace(*region)
@@ -123,7 +128,11 @@ func promptConfigInteractive(r io.Reader, w io.Writer, path string, cfg *config.
 	if err != nil {
 		return err
 	}
-	cfg.Bucket = bucket
+	normBucket, embeddedPrefix := syncer.NormalizeBucketAndPrefix(bucket, "")
+	cfg.Bucket = normBucket
+	if embeddedPrefix != "" {
+		cfg.Prefix = embeddedPrefix
+	}
 
 	if cfg.Bucket != "" {
 		cfg.StorageType = "s3"

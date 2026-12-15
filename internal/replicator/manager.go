@@ -204,16 +204,15 @@ func (m *Manager) Stop(sessionID string) error {
 	uploader := m.uploader
 	m.mu.Unlock()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
-	defer cancel()
-
 	if e.lsDB != nil {
-		if err := e.lsDB.Sync(ctx); err != nil {
+		syncCtx, syncCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		if err := e.lsDB.Sync(syncCtx); err != nil {
 			log.Printf("replicator: final litestream sync failed for %s: %v", sessionID, err)
 		}
-		if err := e.lsDB.Close(ctx); err != nil {
+		if err := e.lsDB.Close(syncCtx); err != nil {
 			log.Printf("replicator: litestream close failed for %s: %v", sessionID, err)
 		}
+		syncCancel()
 	}
 
 	// Checkpoint WAL into main database file so the finalized upload is completely standalone.
@@ -222,10 +221,13 @@ func (m *Manager) Stop(sessionID string) error {
 	}
 
 	// Upload finalized plain .db and updated meta.json.
+	uploadCtx, uploadCancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer uploadCancel()
+
 	var uploadErr error
 	if uploader != nil {
 		dbKey := path.Join(e.s3Prefix, filepath.Base(e.dbPath))
-		if err := uploader.UploadFile(ctx, dbKey, e.dbPath, "application/vnd.sqlite3"); err != nil {
+		if err := uploader.UploadFile(uploadCtx, dbKey, e.dbPath, "application/vnd.sqlite3"); err != nil {
 			log.Printf("replicator: finalized db upload failed for %s (%s): %v", sessionID, dbKey, err)
 			uploadErr = fmt.Errorf("upload %s: %w", dbKey, err)
 		} else {
@@ -235,7 +237,7 @@ func (m *Manager) Stop(sessionID string) error {
 		metaPath := filepath.Join(filepath.Dir(e.dbPath), "meta.json")
 		if _, err := os.Stat(metaPath); err == nil {
 			metaKey := path.Join(e.s3Prefix, "meta.json")
-			if err := uploader.UploadFile(ctx, metaKey, metaPath, "application/json"); err != nil {
+			if err := uploader.UploadFile(uploadCtx, metaKey, metaPath, "application/json"); err != nil {
 				log.Printf("replicator: final meta.json upload failed for %s: %v", sessionID, err)
 				if uploadErr == nil {
 					uploadErr = fmt.Errorf("upload %s: %w", metaKey, err)

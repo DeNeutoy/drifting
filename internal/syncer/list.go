@@ -138,13 +138,16 @@ func groupRemoteObjects(bucket, basePrefix, threadFilter string, objs []discover
 			continue
 		}
 		threadID, runID := parts[0], parts[1]
-		if threadID == "" || runID == "" {
+		if threadID == "" || runID == "" || runID == "live" {
 			continue
 		}
 		if threadFilter != "" && threadID != threadFilter {
 			continue
 		}
 		rest := strings.Join(parts[2:], "/")
+		if rest != "trace.db" && rest != "meta.json" && !strings.HasPrefix(rest, "live/") {
+			continue
+		}
 
 		id := threadID + "/" + runID
 		a, ok := byKey[id]

@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"text/tabwriter"
 	"time"
@@ -82,7 +83,7 @@ Usage:
   drifting run        [--thread ID] [--parent RUN_ID] [--prefix PFX] [--no-git] [--quiet] -- <cmd...>
   drifting daemon     [--otlp-addr 127.0.0.1:4318] [--session-timeout 2m] [--config PATH]
   drifting tail       [--dir DIR] [--bucket BKT --prefix PFX] [--thread ID] [--run ID] [--only all|spans|logs]
-  drifting ls         [--dir DIR] [--thread ID] [--remote] [--bucket BKT --prefix PFX]
+  drifting ls         [dir|s3://...] [--dir DIR] [--remote] [--thread ID]
   drifting show       <run_id|thread/run|path|s3://...> | --thread ID [--only all|spans|logs] [--artifact KEY]
   drifting export     <run_id|thread/run|path|s3://...> [--format perfetto] [-o trace.json]
   drifting configure  [--show] [--bucket BKT --region REG] [--local]
@@ -161,6 +162,9 @@ func runTail(args []string) error {
 	_ = fs.Parse(args)
 
 	cfg, _ := config.Load(config.DefaultConfigPath())
+	normBucket, normPrefix := syncer.NormalizeBucketAndPrefix(*bucket, *prefix)
+	*bucket = normBucket
+	*prefix = normPrefix
 	if *prefix == "" {
 		*prefix = cfg.Prefix
 	}
@@ -216,20 +220,30 @@ func runTail(args []string) error {
 
 func runLS(args []string) error {
 	fs := flag.NewFlagSet("ls", flag.ExitOnError)
-	dir := fs.String("dir", store.DefaultSessionsDir(), "sessions directory")
+	dir := fs.String("dir", store.DefaultSessionsDir(), "local sessions directory or s3://bucket/prefix URI")
 	threadFilter := fs.String("thread", "", "filter by thread ID")
-	remote := fs.Bool("remote", false, "list runs from configured S3 bucket instead of local disk")
-	bucket := fs.String("bucket", "", "S3 bucket to list runs from (implies --remote)")
-	prefix := fs.String("prefix", "", "S3 prefix override (default from config or 'sessions')")
-	region := fs.String("region", "", "AWS region override for S3")
-	endpoint := fs.String("endpoint", "", "custom S3 endpoint URL (for R2/MinIO)")
-	_ = fs.Parse(args)
-
-	if *remote || *bucket != "" {
-		return runLSRemote(*bucket, *prefix, *region, *endpoint, *threadFilter)
+	remote := fs.Bool("remote", false, "list runs from configured S3 bucket")
+	region := fs.String("region", "", "AWS region override for s3:// URIs")
+	endpoint := fs.String("endpoint", "", "custom S3 endpoint URL for s3:// URIs (R2/MinIO)")
+	pos, err := parseFlagsAnywhere(fs, args)
+	if err != nil {
+		return err
 	}
 
-	summaries, err := store.DiscoverRuns(*dir)
+	target := *dir
+	if len(pos) > 0 {
+		target = pos[0]
+	}
+
+	if strings.HasPrefix(target, "s3://") {
+		bucket, prefix := syncer.NormalizeBucketAndPrefix(target, "")
+		return runLSRemote(bucket, prefix, *region, *endpoint, *threadFilter)
+	}
+	if *remote {
+		return runLSRemote("", "", *region, *endpoint, *threadFilter)
+	}
+
+	summaries, err := store.DiscoverRuns(target)
 	if err != nil {
 		return err
 	}
@@ -242,7 +256,7 @@ func runLS(args []string) error {
 		filtered = append(filtered, s)
 	}
 	if len(filtered) == 0 {
-		fmt.Printf("No runs found in %s\n", *dir)
+		fmt.Printf("No runs found in %s\n", target)
 		return nil
 	}
 
@@ -251,11 +265,12 @@ func runLS(args []string) error {
 
 func runLSRemote(bucket, prefix, region, endpoint, threadFilter string) error {
 	cfg, _ := config.Load(config.DefaultConfigPath())
+	bucket, prefix = syncer.NormalizeBucketAndPrefix(bucket, prefix)
 	if bucket == "" {
 		bucket = cfg.Bucket
 	}
 	if bucket == "" {
-		return fmt.Errorf("no S3 bucket configured (run 'drifting configure' or pass --bucket)")
+		return fmt.Errorf("no S3 bucket configured (run 'drifting configure' or pass an s3:// URI)")
 	}
 	if prefix == "" {
 		prefix = cfg.Prefix

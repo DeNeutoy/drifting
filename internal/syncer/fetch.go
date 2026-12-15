@@ -40,6 +40,28 @@ func ParseS3URI(raw string) (bucket, key string, ok bool) {
 	return bucket, key, true
 }
 
+// NormalizeBucketAndPrefix accepts either a bare bucket name ("my-bucket") or an
+// s3:// URI ("s3://my-bucket" or "s3://my-bucket/prefix/"), splitting out any embedded
+// prefix when explicitPrefix is empty.
+func NormalizeBucketAndPrefix(rawBucket, explicitPrefix string) (bucket, prefix string) {
+	b := strings.TrimSpace(rawBucket)
+	p := strings.Trim(strings.TrimSpace(explicitPrefix), "/")
+	if strings.HasPrefix(b, "s3://") {
+		rest := strings.TrimPrefix(b, "s3://")
+		rest = strings.Trim(rest, "/")
+		if slash := strings.IndexByte(rest, '/'); slash >= 0 {
+			bucket = rest[:slash]
+			if p == "" {
+				p = strings.Trim(rest[slash+1:], "/")
+			}
+		} else {
+			bucket = rest
+		}
+		return bucket, p
+	}
+	return strings.Trim(b, "/"), p
+}
+
 // ResolveS3Targets determines the finalized S3 object key and optional Litestream live replica path
 // for an s3://bucket/<key> URI. It supports:
 //   - s3://bucket/prefix/trace.db       -> finalized key + live fallback (prefix/live/trace.db)
