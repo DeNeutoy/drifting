@@ -61,7 +61,7 @@ func makeTraceBytes(t *testing.T, svc, convID string, spanByte byte) []byte {
 	return b
 }
 
-func TestOTLPThreadRolloverAndLineage(t *testing.T) {
+func TestOTLPSessionRolloverAndLineage(t *testing.T) {
 	sessionsDir := t.TempDir()
 
 	var clockMu sync.Mutex
@@ -94,7 +94,7 @@ func TestOTLPThreadRolloverAndLineage(t *testing.T) {
 	}
 	resp.Body.Close()
 
-	// 2) Within session timeout (30s later), send gzipped JSON log on same thread -> stays in run 1
+	// 2) Within session timeout (30s later), send gzipped JSON log on same session -> stays in run 1
 	advance(30 * time.Second)
 	logReq := &collectorlogspb.ExportLogsServiceRequest{
 		ResourceLogs: []*logspb.ResourceLogs{
@@ -142,7 +142,7 @@ func TestOTLPThreadRolloverAndLineage(t *testing.T) {
 	}
 	resp.Body.Close()
 
-	// Verify 2 runs exist under thread "fix-auth", with run 2 pointing to run 1 via ParentRunID
+	// Verify 2 runs exist under session "fix-auth", with run 2 pointing to run 1 via ParentRunID
 	runs, err := store.DiscoverRuns(sessionsDir)
 	if err != nil {
 		t.Fatalf("DiscoverRuns: %v", err)
@@ -152,8 +152,8 @@ func TestOTLPThreadRolloverAndLineage(t *testing.T) {
 	}
 	// DiscoverRuns sorts newest-first: runs[0] is run 2 (active), runs[1] is run 1 (finished)
 	run2, run1 := runs[0], runs[1]
-	if run1.Meta.ThreadID != "fix-auth" || run2.Meta.ThreadID != "fix-auth" {
-		t.Fatalf("expected both runs in thread fix-auth, got %q and %q", run1.Meta.ThreadID, run2.Meta.ThreadID)
+	if run1.Meta.SessionID != "fix-auth" || run2.Meta.SessionID != "fix-auth" {
+		t.Fatalf("expected both runs in session fix-auth, got %q and %q", run1.Meta.SessionID, run2.Meta.SessionID)
 	}
 	if run1.Meta.Status != "finished" || run2.Meta.Status != "active" {
 		t.Fatalf("unexpected statuses: run1=%s run2=%s", run1.Meta.Status, run2.Meta.Status)

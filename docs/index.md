@@ -74,7 +74,7 @@ Both listen on `:4318` and offload OTLP from your process, but the [OpenTelemetr
 
 - **Query-ready artifacts, not raw S3 dumps:** Every finished run is an indexed SQLite `.db` immediately queryable with `sqlite3`, DuckDB, or `drifting show`, exportable to Perfetto, and portable enough to share directly via an `s3://` link.
 - **Live streaming over S3 (~1s):** Tail an agent running inside a locked-down container, CI runner, or sandbox using only an S3 bucket—no inbound ports, Kafka, ClickHouse, or Tempo cluster.
-- **Correlated local context:** `drifting run` captures raw `stdout`/`stderr`, exit codes, CPU/RSS samples, and start/end `git diff` patches alongside OTLP spans in the same `.db`, organized into `thread_id` → `run_id` → `parent_run_id` lineage.
+- **Correlated local context:** `drifting run` captures raw `stdout`/`stderr`, exit codes, CPU/RSS samples, and start/end `git diff` patches alongside OTLP spans in the same `.db`, organized into `session_id` → `run_id` → `parent_run_id` lineage.
 
 ---
 

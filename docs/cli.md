@@ -2,12 +2,12 @@
 
 ```text
 Usage:
-  drifting run        [--thread ID] [--parent RUN_ID] [--prefix PFX] [--no-git] [--quiet] -- <cmd...>
+  drifting run        [--session ID] [--parent RUN_ID] [--prefix PFX] [--no-git] [--quiet] -- <cmd...>
   drifting daemon     [--otlp-addr 127.0.0.1:4318] [--session-timeout 2m] [--config PATH]
-  drifting tail       [--dir DIR] [--bucket BKT --prefix PFX] [--thread ID] [--run ID] [--only all|spans|logs]
-  drifting ls         [dir|s3://...] [--dir DIR] [--remote] [--thread ID]
-  drifting show       <run_id|thread/run|path|s3://...> | --thread ID [--only all|spans|logs] [--artifact KEY]
-  drifting export     <run_id|thread/run|path|s3://...> [--format perfetto] [-o trace.json]
+  drifting tail       [--dir DIR] [--bucket BKT --prefix PFX] [--session ID] [--run ID] [--only all|spans|logs]
+  drifting ls         [dir|s3://...] [--dir DIR] [--remote] [--session ID]
+  drifting show       <run_id|session/run|path|s3://...> | --session ID [--only all|spans|logs] [--artifact KEY]
+  drifting export     <run_id|session/run|path|s3://...> [--format perfetto] [-o trace.json]
   drifting configure  [--show] [--bucket BKT --region REG] [--local]
   drifting ping       [--socket PATH]
   drifting version
@@ -25,9 +25,9 @@ drifting run [flags] -- <command...>
 
 | Flag | Default | Description |
 |---|---|---|
-| `--thread ID` | Command basename | Logical thread / conversation ID |
+| `--session ID` | Command basename | Logical session / conversation ID |
 | `--id RUN_ID` | Auto-generated | Explicit run ID |
-| `--parent RUN_ID` | Latest run in thread | Explicit parent run ID for forking |
+| `--parent RUN_ID` | Latest run in session | Explicit parent run ID for forking |
 | `--name NAME` | `""` | Optional display name |
 | `--prefix PFX` | From config (`sessions`) | Override S3 key prefix |
 | `--dir DIR` | `~/.drifting/sessions` | Local sessions directory |
@@ -38,11 +38,11 @@ drifting run [flags] -- <command...>
 
 **Environment variables injected into the child process:**
 
-- `OTEL_EXPORTER_OTLP_ENDPOINT` (`http://127.0.0.1:<port>/s/<run_id>`)
+- `OTEL_EXPORTER_OTLP_ENDPOINT` (`http://127.0.0.1:<port>/r/<run_id>`)
 - `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` (`.../v1/traces`)
 - `OTEL_EXPORTER_OTLP_LOGS_ENDPOINT` (`.../v1/logs`)
 - `OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf`
-- `DRIFTING_THREAD_ID`, `DRIFTING_RUN_ID`
+- `DRIFTING_SESSION_ID`, `DRIFTING_RUN_ID`
 
 ---
 
@@ -70,13 +70,13 @@ drifting daemon [--otlp-addr 127.0.0.1:4318] [--session-timeout 2m] [--config PA
 Inspect a run in the terminal — metadata, remote/live S3 URIs, indented span tree, chronologically sorted logs, process stats, and captured artifacts.
 
 ```bash
-drifting show <run_id|thread/run|path|s3://...> [--only all|spans|logs] [--artifact KEY]
-drifting show --thread <thread_id>             [--only all|spans|logs] [--artifact KEY]
+drifting show <run_id|session/run|path|s3://...> [--only all|spans|logs] [--artifact KEY]
+drifting show --session <session_id>             [--only all|spans|logs] [--artifact KEY]
 ```
 
 | Flag | Default | Description |
 |---|---|---|
-| `--thread ID` | `""` | Inspect the latest run in this thread |
+| `--session ID` | `""` | Inspect the latest run in this session |
 | `--only MODE` | `all` | Filter sections: `all`, `spans`, or `logs` |
 | `--artifact KEY` | `""` | Print raw artifact payload to stdout (e.g. `git.diff.end`) |
 | `--dir DIR` | `~/.drifting/sessions` | Local sessions directory |
@@ -87,13 +87,13 @@ drifting show --thread <thread_id>             [--only all|spans|logs] [--artifa
 
 ## `drifting ls`
 
-List local or S3 runs with thread, run ID, status (including non-zero exit code as `failed(<code>)`), duration, parent lineage, start time, file size, and remote S3 bucket.
+List local or S3 runs with session, run ID, status (including non-zero exit code as `failed(<code>)`), duration, parent lineage, start time, file size, and remote S3 bucket.
 
 ```bash
-drifting ls [--dir DIR] [--thread ID]
-drifting ls --remote [--thread ID]
-drifting ls s3://my-bucket/sessions/ [--thread ID]
-drifting ls --dir s3://my-bucket/sessions/ [--thread ID]
+drifting ls [--dir DIR] [--session ID]
+drifting ls --remote [--session ID]
+drifting ls s3://my-bucket/sessions/ [--session ID]
+drifting ls --dir s3://my-bucket/sessions/ [--session ID]
 ```
 
 ---
@@ -103,7 +103,7 @@ drifting ls --dir s3://my-bucket/sessions/ [--thread ID]
 Stream spans and logs live to the terminal from local SQLite files or directly from S3 (using Litestream `Follow` mode while active and plain `.db` download once finalized).
 
 ```bash
-drifting tail [--dir DIR] [--bucket BKT --prefix PFX] [--thread ID] [--run ID] [--only all|spans|logs]
+drifting tail [--dir DIR] [--bucket BKT --prefix PFX] [--session ID] [--run ID] [--only all|spans|logs]
 ```
 
 | Flag | Default | Description |
@@ -113,7 +113,7 @@ drifting tail [--dir DIR] [--bucket BKT --prefix PFX] [--thread ID] [--run ID] [
 | `--region REG` | From config | AWS region for S3 |
 | `--prefix PFX` | From config (`sessions`) | S3 key prefix |
 | `--endpoint URL` | From config | Custom S3 endpoint (R2/MinIO) |
-| `--thread ID` | `""` | Filter to one thread |
+| `--session ID` | `""` | Filter to one session |
 | `--run ID` | `""` | Filter to one run |
 | `--only MODE` | `all` | Filter stream: `all`, `spans`, or `logs` |
 | `--interval DUR` | `500ms` | SQLite poll interval |
@@ -123,10 +123,10 @@ drifting tail [--dir DIR] [--bucket BKT --prefix PFX] [--thread ID] [--run ID] [
 
 ## `drifting export`
 
-Export a run to Chrome Trace / Perfetto JSON (load at [ui.perfetto.dev](https://ui.perfetto.dev)). Accepts run IDs, `<thread>/<run>`, local `.db`/directory paths, or `s3://...` URIs.
+Export a run to Chrome Trace / Perfetto JSON (load at [ui.perfetto.dev](https://ui.perfetto.dev)). Accepts run IDs, `<session>/<run>`, local `.db`/directory paths, or `s3://...` URIs.
 
 ```bash
-drifting export <run_id|thread/run|path|s3://...> [--format perfetto] [-o trace.json]
+drifting export <run_id|session/run|path|s3://...> [--format perfetto] [-o trace.json]
 ```
 
 ---

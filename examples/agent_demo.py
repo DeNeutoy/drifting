@@ -8,7 +8,7 @@
 """Simulated coding agent emitting standard OpenTelemetry traces and logs to driftingd.
 
 Zero custom drifting SDK imports — uses only standard opentelemetry-sdk + OTLP/HTTP.
-Sets `gen_ai.conversation.id` on the OTel Resource so driftingd groups runs by thread
+Sets `session.id` on the OTel Resource so driftingd groups runs by session
 and automatically rolls over to a new linked run after `--session-timeout` of inactivity.
 
 Usage:
@@ -19,7 +19,7 @@ Usage:
     ./bin/drifting tail
 
     # Terminal 3: run the demo (run it twice >10s apart to see linked rollover!)
-    OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:4318 uv run examples/agent_demo.py --thread fix-auth-bug
+    OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:4318 uv run examples/agent_demo.py --session fix-auth-bug
 """
 
 from __future__ import annotations
@@ -40,10 +40,10 @@ from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.trace import Status, StatusCode
 
 
-def setup_telemetry(service_name: str, thread_id: str):
+def setup_telemetry(service_name: str, session_id: str):
     resource = Resource.create({
         "service.name": service_name,
-        "gen_ai.conversation.id": thread_id,
+        "session.id": session_id,
     })
 
     # Simple*Processor exports immediately for crisp live streaming.
@@ -59,11 +59,11 @@ def setup_telemetry(service_name: str, thread_id: str):
     return trace.get_tracer("agent.demo"), otel_logger, tracer_provider, logger_provider
 
 
-def run_agent(thread_id: str, delay_scale: float) -> None:
+def run_agent(session_id: str, delay_scale: float) -> None:
     endpoint = os.environ.get("OTEL_EXPORTER_OTLP_ENDPOINT", "http://127.0.0.1:4318")
     os.environ.setdefault("OTEL_EXPORTER_OTLP_ENDPOINT", endpoint)
 
-    tracer, otel_logger, tp, lp = setup_telemetry("coding-agent", thread_id)
+    tracer, otel_logger, tp, lp = setup_telemetry("coding-agent", session_id)
 
     def log(body: str, severity: str = "INFO") -> None:
         sev_num = SeverityNumber.ERROR if severity == "ERROR" else SeverityNumber.INFO
@@ -77,11 +77,11 @@ def run_agent(thread_id: str, delay_scale: float) -> None:
     def pause(sec: float) -> None:
         time.sleep(sec * delay_scale)
 
-    print(f"Sending OTLP traces + logs (thread={thread_id}) to {os.environ['OTEL_EXPORTER_OTLP_ENDPOINT']} ...")
+    print(f"Sending OTLP traces + logs (session={session_id}) to {os.environ['OTEL_EXPORTER_OTLP_ENDPOINT']} ...")
 
     with tracer.start_as_current_span(
         "agent.task",
-        attributes={"task.id": thread_id, "repo": "acme/api"},
+        attributes={"task.id": session_id, "repo": "acme/api"},
     ) as root:
         log("Starting task: fix expired JWT refresh race condition")
         pause(0.4)
@@ -155,7 +155,7 @@ def run_agent(thread_id: str, delay_scale: float) -> None:
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("--thread", default="fix-auth-bug", help="logical thread / conversation ID")
+    parser.add_argument("--session", default="fix-auth-bug", help="logical session ID")
     parser.add_argument("--fast", action="store_true", help="run with 10x shorter delays")
     args = parser.parse_args()
-    run_agent(thread_id=args.thread, delay_scale=0.1 if args.fast else 1.0)
+    run_agent(session_id=args.session, delay_scale=0.1 if args.fast else 1.0)

@@ -12,7 +12,7 @@ import (
 // Request is an NDJSON control request sent to driftingd over Unix socket.
 type Request struct {
 	Action      string `json:"action"`
-	ThreadID    string `json:"thread_id,omitempty"`
+	SessionID   string `json:"session_id,omitempty"`
 	RunID       string `json:"run_id,omitempty"`
 	ParentRunID string `json:"parent_run_id,omitempty"`
 	Name        string `json:"name,omitempty"`
@@ -28,7 +28,7 @@ type Response struct {
 	OTLPAddr       string `json:"otlp_addr,omitempty"`
 	SessionTimeout string `json:"session_timeout,omitempty"`
 	ActiveRuns     int    `json:"active_runs,omitempty"`
-	ThreadID       string `json:"thread_id,omitempty"`
+	SessionID      string `json:"session_id,omitempty"`
 	RunID          string `json:"run_id,omitempty"`
 	ParentRunID    string `json:"parent_run_id,omitempty"`
 	DBPath         string `json:"db_path,omitempty"`

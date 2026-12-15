@@ -18,7 +18,7 @@ func TestStoreLifecycleAndExport(t *testing.T) {
 	defer db.Close()
 
 	meta := RunMeta{
-		ThreadID:    "fix-auth-bug",
+		SessionID:   "fix-auth-bug",
 		RunID:       "run-1",
 		Name:        "agent-run",
 		ServiceName: "coding-agent",
@@ -100,15 +100,15 @@ func TestStoreLifecycleAndExport(t *testing.T) {
 	if err != nil || len(summaries) != 1 {
 		t.Fatalf("DiscoverRuns: got %d, err=%v", len(summaries), err)
 	}
-	if summaries[0].Meta.ThreadID != "fix-auth-bug" || summaries[0].Meta.RunID != "run-1" {
+	if summaries[0].Meta.SessionID != "fix-auth-bug" || summaries[0].Meta.RunID != "run-1" {
 		t.Fatalf("unexpected meta: %+v", summaries[0].Meta)
 	}
 	if summaries[0].SpanCount != 2 || summaries[0].ErrorCount != 1 || summaries[0].LogCount != 1 {
 		t.Fatalf("unexpected counts: %+v", summaries[0])
 	}
 
-	if latest := LatestRunInThread(dir, "fix-auth-bug"); latest != "run-1" {
-		t.Fatalf("expected LatestRunInThread=run-1, got %q", latest)
+	if latest := LatestRunInSession(dir, "fix-auth-bug"); latest != "run-1" {
+		t.Fatalf("expected LatestRunInSession=run-1, got %q", latest)
 	}
 
 	var buf bytes.Buffer

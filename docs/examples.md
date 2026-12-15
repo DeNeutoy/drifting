@@ -12,13 +12,13 @@ Simulates a coding agent debugging a failing test, emitting nested spans (`agent
 
     ```bash
     # Automatically injects OTLP env vars, captures stdout/stderr, git diff, and CPU/RSS
-    drifting run --thread fix-auth-bug -- uv run examples/agent_demo.py --thread fix-auth-bug
+    drifting run --session fix-auth-bug -- uv run examples/agent_demo.py --session fix-auth-bug
 
     # Inspect the recorded run in your terminal
-    drifting show --thread fix-auth-bug
+    drifting show --session fix-auth-bug
 
     # View the captured git diff, list runs, or export to Perfetto
-    drifting show --thread fix-auth-bug --artifact git.diff.end
+    drifting show --session fix-auth-bug --artifact git.diff.end
     drifting ls
     drifting export <run_id> -o trace.json
     ```
@@ -30,10 +30,10 @@ Simulates a coding agent debugging a failing test, emitting nested spans (`agent
     drifting daemon --session-timeout 15s
 
     # Terminal 2: live-tail incoming spans and logs
-    drifting tail --thread fix-auth-bug
+    drifting tail --session fix-auth-bug
 
     # Terminal 3: run the agent
-    OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:4318 uv run examples/agent_demo.py --thread fix-auth-bug
+    OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:4318 uv run examples/agent_demo.py --session fix-auth-bug
     ```
 
 ---
@@ -47,14 +47,14 @@ Runs 4 coding tasks across 2 models (`claude-sonnet` vs `gpt-4o-mini`) using pur
     Captures all 8 eval traces in one self-contained `trace.db` alongside `stdout`/`stderr`, exit code, CPU/RSS, and git diffs — finalizing and uploading to S3 immediately on exit:
 
     ```bash
-    drifting run --thread eval-suite -- uv run examples/eval_suite.py
-    drifting show --thread eval-suite
-    uv run examples/query_duckdb.py --thread eval-suite
+    drifting run --session eval-suite -- uv run examples/eval_suite.py
+    drifting show --session eval-suite
+    uv run examples/query_duckdb.py --session eval-suite
     ```
 
 === "Pure OTLP daemon (`drifting daemon`)"
 
-    Routes each `(task, model)` into 8 separate `trace.db` runs grouped into 4 `eval-<task>` threads, finalizing automatically after `--session-timeout`:
+    Routes each `(task, model)` into 8 separate `trace.db` runs grouped into 4 `eval-<task>` sessions, finalizing automatically after `--session-timeout`:
 
     ```bash
     # Terminal 1: start daemon

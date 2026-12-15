@@ -92,7 +92,7 @@ func Run(args []string, version string) error {
 	}
 	errCh := make(chan error, 1)
 	go func() {
-		log.Printf("OTLP/HTTP listening on http://%s (POST /v1/traces, /v1/logs, /t/{thread}/v1/...)", cfg.OTLPAddr)
+		log.Printf("OTLP/HTTP listening on http://%s (POST /v1/traces, /v1/logs, /s/{session}/v1/...)", cfg.OTLPAddr)
 		if err := httpSrv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 			errCh <- err
 		}
@@ -150,8 +150,8 @@ func recoverRuns(sessionsDir, defaultPrefix string, mgr *replicator.Manager) {
 		}
 
 		runID := filepath.Base(runDir)
-		threadID := filepath.Base(filepath.Dir(runDir))
-		s3Prefix := path.Join(defaultPrefix, threadID, runID)
+		sessionID := filepath.Base(filepath.Dir(runDir))
+		s3Prefix := path.Join(defaultPrefix, sessionID, runID)
 		if meta, err := store.ReadMeta(runDir); err == nil {
 			if meta.RunID != "" {
 				runID = meta.RunID
@@ -161,7 +161,7 @@ func recoverRuns(sessionsDir, defaultPrefix string, mgr *replicator.Manager) {
 			}
 		}
 
-		log.Printf("Recovering unfinished run %s/%s (%s -> %s)", threadID, runID, p, s3Prefix)
+		log.Printf("Recovering unfinished run %s/%s (%s -> %s)", sessionID, runID, p, s3Prefix)
 		if err := mgr.Start(runID, p, s3Prefix); err != nil {
 			log.Printf("Failed to recover run %s: %v", runID, err)
 		}

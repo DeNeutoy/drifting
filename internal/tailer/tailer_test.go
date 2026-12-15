@@ -20,14 +20,14 @@ func TestTailerIncrementalStreaming(t *testing.T) {
 	defer db.Close()
 
 	_ = db.SetRunInfo(store.RunMeta{
-		ThreadID:    "fix-auth",
+		SessionID:   "fix-auth",
 		RunID:       "run-1",
 		Status:      "active",
 		StartTimeNS: 1_000_000_000,
 	})
 
 	var buf bytes.Buffer
-	tl := New(Options{Dir: dir, ThreadFilter: "fix-auth", Color: false, Out: &buf})
+	tl := New(Options{Dir: dir, SessionFilter: "fix-auth", Color: false, Out: &buf})
 
 	_ = db.InsertLogs([]store.LogRecord{{
 		TimestampNS: 1_100_000_000,

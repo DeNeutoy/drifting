@@ -31,27 +31,27 @@ type trackedRun struct {
 	cancel context.CancelFunc
 }
 
-// Options configures an S3 Syncer for the <prefix>/<thread_id>/<run_id>/ layout.
+// Options configures an S3 Syncer for the <prefix>/<session_id>/<run_id>/ layout.
 type Options struct {
-	Bucket       string
-	Region       string
-	Prefix       string
-	Endpoint     string
-	LocalDir     string
-	ThreadFilter string // optional: sync only runs in this thread
-	RunFilter    string // optional: sync only this run ID
-	PollInterval time.Duration
+	Bucket        string
+	Region        string
+	Prefix        string
+	Endpoint      string
+	LocalDir      string
+	SessionFilter string // optional: sync only runs in this session
+	RunFilter     string // optional: sync only this run ID
+	PollInterval  time.Duration
 }
 
 // Syncer discovers runs on S3 and syncs them locally:
-//   - Live runs use Litestream Follow mode on <prefix>/<thread>/<run>/live/trace.db
-//   - Finalized runs (<prefix>/<thread>/<run>/trace.db exists) are downloaded once and never re-polled
+//   - Live runs use Litestream Follow mode on <prefix>/<session>/<run>/live/trace.db
+//   - Finalized runs (<prefix>/<session>/<run>/trace.db exists) are downloaded once and never re-polled
 type Syncer struct {
 	opts     Options
 	s3client *s3.Client
 
 	mu   sync.Mutex
-	runs map[string]*trackedRun // "<thread>/<run>" -> trackedRun
+	runs map[string]*trackedRun // "<session>/<run>" -> trackedRun
 }
 
 // New creates an S3 Syncer.
@@ -110,30 +110,30 @@ func (s *Syncer) Run(ctx context.Context) {
 }
 
 func (s *Syncer) discover(ctx context.Context) {
-	var threads []string
-	if s.opts.ThreadFilter != "" {
-		threads = []string{s.opts.ThreadFilter}
+	var sessions []string
+	if s.opts.SessionFilter != "" {
+		sessions = []string{s.opts.SessionFilter}
 	} else {
 		var err error
-		threads, err = s.listSubprefixes(ctx, s.basePrefix())
+		sessions, err = s.listSubprefixes(ctx, s.basePrefix())
 		if err != nil {
-			log.Printf("syncer: list threads error: %v", err)
+			log.Printf("syncer: list sessions error: %v", err)
 			return
 		}
 	}
 
-	for _, threadID := range threads {
-		threadPrefix := s.joinPrefix(threadID) + "/"
-		runIDs, err := s.listSubprefixes(ctx, threadPrefix)
+	for _, sessionID := range sessions {
+		sessionPrefix := s.joinPrefix(sessionID) + "/"
+		runIDs, err := s.listSubprefixes(ctx, sessionPrefix)
 		if err != nil {
-			log.Printf("syncer: list runs for thread %s error: %v", threadID, err)
+			log.Printf("syncer: list runs for session %s error: %v", sessionID, err)
 			continue
 		}
 		for _, runID := range runIDs {
 			if s.opts.RunFilter != "" && runID != s.opts.RunFilter {
 				continue
 			}
-			s.reconcileRun(ctx, threadID, runID)
+			s.reconcileRun(ctx, sessionID, runID)
 		}
 	}
 }
@@ -166,8 +166,8 @@ func (s *Syncer) listSubprefixes(ctx context.Context, prefix string) ([]string, 
 	return out, nil
 }
 
-func (s *Syncer) reconcileRun(ctx context.Context, threadID, runID string) {
-	key := threadID + "/" + runID
+func (s *Syncer) reconcileRun(ctx context.Context, sessionID, runID string) {
+	key := sessionID + "/" + runID
 
 	s.mu.Lock()
 	existing := s.runs[key]
@@ -177,12 +177,12 @@ func (s *Syncer) reconcileRun(ctx context.Context, threadID, runID string) {
 		return
 	}
 
-	finalKey := s.runKey(threadID, runID, "trace.db")
+	finalKey := s.runKey(sessionID, runID, "trace.db")
 	if s.objectExists(ctx, finalKey) {
 		if existing != nil && existing.cancel != nil {
 			existing.cancel()
 		}
-		if err := s.downloadFinalized(ctx, threadID, runID, finalKey); err != nil {
+		if err := s.downloadFinalized(ctx, sessionID, runID, finalKey); err != nil {
 			log.Printf("syncer: download finalized %s failed: %v", key, err)
 			return
 		}
@@ -197,11 +197,11 @@ func (s *Syncer) reconcileRun(ctx context.Context, threadID, runID string) {
 		return
 	}
 
-	s.startFollow(ctx, threadID, runID)
+	s.startFollow(ctx, sessionID, runID)
 }
 
-func (s *Syncer) downloadFinalized(ctx context.Context, threadID, runID, finalKey string) error {
-	runDir := filepath.Join(s.opts.LocalDir, threadID, runID)
+func (s *Syncer) downloadFinalized(ctx context.Context, sessionID, runID, finalKey string) error {
+	runDir := filepath.Join(s.opts.LocalDir, sessionID, runID)
 	if err := os.MkdirAll(runDir, 0755); err != nil {
 		return err
 	}
@@ -213,14 +213,14 @@ func (s *Syncer) downloadFinalized(ctx context.Context, threadID, runID, finalKe
 	_ = os.Remove(localDB + "-wal")
 	_ = os.Remove(localDB + "-shm")
 
-	_ = s.downloadObject(ctx, s.runKey(threadID, runID, "meta.json"), filepath.Join(runDir, "meta.json"))
+	_ = s.downloadObject(ctx, s.runKey(sessionID, runID, "meta.json"), filepath.Join(runDir, "meta.json"))
 	_ = os.WriteFile(filepath.Join(runDir, ".done"), nil, 0644)
 	return nil
 }
 
-func (s *Syncer) startFollow(parentCtx context.Context, threadID, runID string) {
-	key := threadID + "/" + runID
-	runDir := filepath.Join(s.opts.LocalDir, threadID, runID)
+func (s *Syncer) startFollow(parentCtx context.Context, sessionID, runID string) {
+	key := sessionID + "/" + runID
+	runDir := filepath.Join(s.opts.LocalDir, sessionID, runID)
 	localDB := filepath.Join(runDir, "trace.db")
 
 	_ = os.Remove(localDB)
@@ -231,7 +231,7 @@ func (s *Syncer) startFollow(parentCtx context.Context, threadID, runID string) 
 		return
 	}
 
-	_ = s.downloadObject(parentCtx, s.runKey(threadID, runID, "meta.json"), filepath.Join(runDir, "meta.json"))
+	_ = s.downloadObject(parentCtx, s.runKey(sessionID, runID, "meta.json"), filepath.Join(runDir, "meta.json"))
 
 	ctx, cancel := context.WithCancel(parentCtx)
 	s.mu.Lock()
@@ -243,7 +243,7 @@ func (s *Syncer) startFollow(parentCtx context.Context, threadID, runID string) 
 	go func() {
 		client := lss3.NewReplicaClient()
 		client.Bucket = s.opts.Bucket
-		client.Path = s.runKey(threadID, runID, "live/trace.db")
+		client.Path = s.runKey(sessionID, runID, "live/trace.db")
 		client.Region = s.opts.Region
 		if s.opts.Endpoint != "" {
 			client.Endpoint = s.opts.Endpoint
@@ -316,11 +316,11 @@ func (s *Syncer) joinPrefix(elem string) string {
 	return path.Join(s.opts.Prefix, elem)
 }
 
-func (s *Syncer) runKey(threadID, runID, rel string) string {
+func (s *Syncer) runKey(sessionID, runID, rel string) string {
 	if s.opts.Prefix == "" {
-		return path.Join(threadID, runID, rel)
+		return path.Join(sessionID, runID, rel)
 	}
-	return path.Join(s.opts.Prefix, threadID, runID, rel)
+	return path.Join(s.opts.Prefix, sessionID, runID, rel)
 }
 
 func (s *Syncer) stopAll() {

@@ -41,7 +41,7 @@ Bounded job / CI / Sandbox                  Operator / Viewer
 Sidecar / Multi-app │                                      │
   drifting daemon (:4318)                                  ▼
    └─ OTLP traces + logs ──► local SQLite (WAL) ──► S3 / R2 / GCS
-                               WAL frames / .db     <prefix>/<thread>/<run>/
+                               WAL frames / .db     <prefix>/<session>/<run>/
                                                       ├─ live/trace.db
                                                       ├─ trace.db (final)
                                                       └─ meta.json
@@ -60,7 +60,7 @@ Both listen on `:4318` and offload OTLP from your process, but they solve differ
 
 - **Query-ready artifacts, not raw S3 dumps:** The OTel Collector's S3 exporter flushes time-bucketed JSON/protobuf blobs that require Athena/Glue/ETL to query. Drifting writes an indexed SQLite `.db` per run—immediately queryable with `sqlite3` or DuckDB, exportable to Perfetto, and portable enough to attach to a bug report or share in Slack.
 - **Live streaming over S3 (~1s):** You can live-tail an agent running inside a locked-down container, CI runner, or sandbox using only an S3 bucket—no inbound ports, Kafka, ClickHouse, or Tempo cluster.
-- **Rich local context + session lifecycle:** `drifting run` correlates OTLP spans with raw stdout/stderr, exit codes, CPU/RSS samples, and start/end `git diff` patches in the same `.db`, organized into `thread_id` → `run_id` → `parent_run_id` lineage.
+- **Rich local context + session lifecycle:** `drifting run` correlates OTLP spans with raw stdout/stderr, exit codes, CPU/RSS samples, and start/end `git diff` patches in the same `.db`, organized into `session_id` → `run_id` → `parent_run_id` lineage.
 
 ---
 
@@ -70,10 +70,10 @@ Both listen on `:4318` and offload OTLP from your process, but they solve differ
 
 ```bash
 # Run any command or OTel-instrumented agent — OTLP env vars are injected automatically
-./bin/drifting run --thread fix-auth-bug -- uv run examples/agent_demo.py --thread fix-auth-bug
+./bin/drifting run --session fix-auth-bug -- uv run examples/agent_demo.py --session fix-auth-bug
 
 # Inspect recorded runs (spans, logs, git metadata, diffs) or export to Perfetto
-./bin/drifting show --thread fix-auth-bug
+./bin/drifting show --session fix-auth-bug
 ./bin/drifting ls
 ./bin/drifting export <run_id> -o trace.json
 ```
@@ -85,10 +85,10 @@ Both listen on `:4318` and offload OTLP from your process, but they solve differ
 ./bin/drifting daemon --session-timeout 15s
 
 # Terminal 2 — live-tail spans and logs as they arrive
-./bin/drifting tail --thread fix-auth-bug
+./bin/drifting tail --session fix-auth-bug
 
 # Terminal 3 — point any OTel app at :4318
-OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:4318 uv run examples/agent_demo.py --thread fix-auth-bug
+OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:4318 uv run examples/agent_demo.py --session fix-auth-bug
 ```
 
 ---
@@ -129,26 +129,26 @@ Both `drifting run` and `drifting daemon` read this config automatically. Then t
 
 ```bash
 drifting tail --bucket my-drifting-bucket --prefix sessions
-# Filter to one thread:
-drifting tail --bucket my-drifting-bucket --prefix sessions --thread fix-auth-bug
+# Filter to one session:
+drifting tail --bucket my-drifting-bucket --prefix sessions --session fix-auth-bug
 ```
 
 ---
 
-## Threads, Runs & Session Timeout
+## Sessions, Runs & Inactivity Timeout
 
-Coding agents and interactive workflows don't map cleanly to a single process exit—you might pause a conversation and resume (or fork) it days later. Drifting separates logical **threads** from immutable **runs**:
+Coding agents and interactive workflows don't map cleanly to a single process exit—you might pause a conversation and resume (or fork) it days later. Drifting separates logical **sessions** from immutable **runs**:
 
 | Concept | Meaning | Storage path |
 |---|---|---|
-| **`thread_id`** | Logical conversation or task | `~/.drifting/sessions/<thread_id>/` |
-| **`run_id`** | One execution / activity window; immutable once finished | `<thread_id>/<run_id>/trace.db` |
-| **`parent_run_id`** | Prior run in the thread (or explicit fork target) | Recorded in `meta.json` & `session_info` |
+| **`session_id`** | Logical conversation or task | `~/.drifting/sessions/<session_id>/` |
+| **`run_id`** | One execution / activity window; immutable once finished | `<session_id>/<run_id>/trace.db` |
+| **`parent_run_id`** | Prior run in the session (or explicit fork target) | Recorded in `meta.json` & `session_info` |
 
-**How `drifting daemon` picks the `thread_id` for incoming OTLP requests:**
-1. URL path: `http://127.0.0.1:4318/t/<thread_id>/v1/{traces,logs}` (or `/s/<run_id>/v1/...` to pin a specific run)
-2. HTTP header: `X-Drifting-Thread` (or `X-Drifting-Run`)
-3. OTel resource, span, or log attribute: `gen_ai.conversation.id`, `session.id`, or `thread.id`
+**How `drifting daemon` picks the `session_id` for incoming OTLP requests:**
+1. URL path: `http://127.0.0.1:4318/s/<session_id>/v1/{traces,logs}` (or `/r/<run_id>/v1/...` to pin a specific run)
+2. HTTP header: `X-Drifting-Session` (or `X-Drifting-Run`)
+3. OTel resource, span, or log attribute: `session.id` or `gen_ai.conversation.id`
 4. Fallback: `service.name` (or `default`)
 
 In daemon mode, traffic arriving within `--session-timeout` (default `2m`) appends to the active run; once idle past the window, the run finalizes and subsequent traffic starts a new `run_id` linked via `parent_run_id`. In `drifting run`, the run starts and finishes cleanly with the child process.
@@ -159,22 +159,22 @@ In daemon mode, traffic arriving within `--session-timeout` (default `2m`) appen
 
 ```bash
 # Wrap a command (ephemeral OTLP + stdout/stderr + git diffs + CPU/RSS + S3 flush)
-drifting run [--thread ID] [--parent RUN_ID] [--prefix PFX] [--no-git] [--quiet] -- <cmd...>
+drifting run [--session ID] [--parent RUN_ID] [--prefix PFX] [--no-git] [--quiet] -- <cmd...>
 
 # Start the long-lived OTLP + Litestream daemon
 drifting daemon [--otlp-addr 127.0.0.1:4318] [--session-timeout 2m] [--config PATH] [--log PATH]
 
 # Live-stream spans and logs (local or S3)
-drifting tail [--dir DIR] [--bucket BKT --prefix PFX] [--thread ID] [--run ID] [--only all|spans|logs]
+drifting tail [--dir DIR] [--bucket BKT --prefix PFX] [--session ID] [--run ID] [--only all|spans|logs]
 
 # List runs with status, duration, lineage, size, and remote bucket (local or S3)
-drifting ls [dir|s3://...] [--dir DIR] [--remote] [--thread ID]
+drifting ls [dir|s3://...] [--dir DIR] [--remote] [--session ID]
 
-# Inspect a run in the terminal (by run ID, thread, local .db path, or s3:// URI)
-drifting show <run_id|thread/run|path|s3://...> | --thread ID [--only all|spans|logs] [--artifact KEY]
+# Inspect a run in the terminal (by run ID, session, local .db path, or s3:// URI)
+drifting show <run_id|session/run|path|s3://...> | --session ID [--only all|spans|logs] [--artifact KEY]
 
 # Export a run to Chrome Trace / Perfetto JSON (load at https://ui.perfetto.dev)
-drifting export <run_id|thread/run|path|s3://...> [--format perfetto] [-o trace.json]
+drifting export <run_id|session/run|path|s3://...> [--format perfetto] [-o trace.json]
 
 # Configure ~/.drifting/config.yaml interactively or inspect effective settings
 drifting configure [--show] [--bucket BKT --region REG --prefix PFX] [--local]

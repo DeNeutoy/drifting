@@ -80,12 +80,12 @@ func printUsage() {
 	fmt.Fprintln(os.Stderr, `drifting — local-first, S3-streamed OTLP trace & log flight recorder
 
 Usage:
-  drifting run        [--thread ID] [--parent RUN_ID] [--prefix PFX] [--no-git] [--quiet] -- <cmd...>
+  drifting run        [--session ID] [--parent RUN_ID] [--prefix PFX] [--no-git] [--quiet] -- <cmd...>
   drifting daemon     [--otlp-addr 127.0.0.1:4318] [--session-timeout 2m] [--config PATH]
-  drifting tail       [--dir DIR] [--bucket BKT --prefix PFX] [--thread ID] [--run ID] [--only all|spans|logs]
-  drifting ls         [dir|s3://...] [--dir DIR] [--remote] [--thread ID]
-  drifting show       <run_id|thread/run|path|s3://...> | --thread ID [--only all|spans|logs] [--artifact KEY]
-  drifting export     <run_id|thread/run|path|s3://...> [--format perfetto] [-o trace.json]
+  drifting tail       [--dir DIR] [--bucket BKT --prefix PFX] [--session ID] [--run ID] [--only all|spans|logs]
+  drifting ls         [dir|s3://...] [--dir DIR] [--remote] [--session ID]
+  drifting show       <run_id|session/run|path|s3://...> | --session ID [--only all|spans|logs] [--artifact KEY]
+  drifting export     <run_id|session/run|path|s3://...> [--format perfetto] [-o trace.json]
   drifting configure  [--show] [--bucket BKT --region REG] [--local]
   drifting ping       [--socket PATH]
   drifting version`)
@@ -93,7 +93,7 @@ Usage:
 
 func runCommand(args []string) (int, error) {
 	fs := flag.NewFlagSet("run", flag.ExitOnError)
-	threadID := fs.String("thread", "", "logical thread / conversation ID (default: command basename)")
+	sessionID := fs.String("session", "", "logical session ID (default: command basename)")
 	runID := fs.String("id", "", "optional explicit run ID")
 	parentID := fs.String("parent", "", "optional parent run ID (for explicit forking)")
 	name := fs.String("name", "", "optional display name")
@@ -116,7 +116,7 @@ func runCommand(args []string) (int, error) {
 
 	res, err := runner.Execute(runner.Options{
 		Command:     cmdArgs,
-		ThreadID:    *threadID,
+		SessionID:   *sessionID,
 		RunID:       *runID,
 		ParentRunID: *parentID,
 		Name:        *name,
@@ -137,11 +137,11 @@ func runCommand(args []string) (int, error) {
 	} else if !*quiet {
 		if res.RemoteURL != "" {
 			fmt.Fprintf(os.Stderr, "[drifting] saved %s/%s (exit=%d) -> %s\n",
-				res.ThreadID, res.RunID, res.ExitCode, res.RemoteURL)
+				res.SessionID, res.RunID, res.ExitCode, res.RemoteURL)
 			fmt.Fprintf(os.Stderr, "[drifting] inspect with: drifting show %s\n", res.RunID)
 		} else {
 			fmt.Fprintf(os.Stderr, "[drifting] saved %s/%s (exit=%d, local-only) — inspect with: drifting show %s\n",
-				res.ThreadID, res.RunID, res.ExitCode, res.RunID)
+				res.SessionID, res.RunID, res.ExitCode, res.RunID)
 		}
 	}
 	return res.ExitCode, nil
@@ -154,7 +154,7 @@ func runTail(args []string) error {
 	region := fs.String("region", "", "AWS region for S3 bucket")
 	prefix := fs.String("prefix", "", "S3 prefix (default from config or 'sessions')")
 	endpoint := fs.String("endpoint", "", "custom S3 endpoint URL (for R2/MinIO)")
-	threadID := fs.String("thread", "", "only tail runs in this thread ID")
+	sessionID := fs.String("session", "", "only tail runs in this session ID")
 	runID := fs.String("run", "", "only tail this specific run ID")
 	only := fs.String("only", "all", "filter stream: all | spans | logs")
 	interval := fs.Duration("interval", 500*time.Millisecond, "SQLite poll interval")
@@ -189,13 +189,13 @@ func runTail(args []string) error {
 
 	if *bucket != "" {
 		s, err := syncer.New(syncer.Options{
-			Bucket:       *bucket,
-			Region:       *region,
-			Prefix:       *prefix,
-			Endpoint:     *endpoint,
-			LocalDir:     watchDir,
-			ThreadFilter: *threadID,
-			RunFilter:    *runID,
+			Bucket:        *bucket,
+			Region:        *region,
+			Prefix:        *prefix,
+			Endpoint:      *endpoint,
+			LocalDir:      watchDir,
+			SessionFilter: *sessionID,
+			RunFilter:     *runID,
 		})
 		if err != nil {
 			return err
@@ -207,13 +207,13 @@ func runTail(args []string) error {
 	}
 
 	tl := tailer.New(tailer.Options{
-		Dir:          watchDir,
-		ThreadFilter: *threadID,
-		RunFilter:    *runID,
-		Only:         *only,
-		PollInterval: *interval,
-		Color:        !*noColor,
-		Out:          os.Stdout,
+		Dir:           watchDir,
+		SessionFilter: *sessionID,
+		RunFilter:     *runID,
+		Only:          *only,
+		PollInterval:  *interval,
+		Color:         !*noColor,
+		Out:           os.Stdout,
 	})
 	return tl.Run(ctx)
 }
@@ -221,7 +221,7 @@ func runTail(args []string) error {
 func runLS(args []string) error {
 	fs := flag.NewFlagSet("ls", flag.ExitOnError)
 	dir := fs.String("dir", store.DefaultSessionsDir(), "local sessions directory or s3://bucket/prefix URI")
-	threadFilter := fs.String("thread", "", "filter by thread ID")
+	sessionFilter := fs.String("session", "", "filter by session ID")
 	remote := fs.Bool("remote", false, "list runs from configured S3 bucket")
 	region := fs.String("region", "", "AWS region override for s3:// URIs")
 	endpoint := fs.String("endpoint", "", "custom S3 endpoint URL for s3:// URIs (R2/MinIO)")
@@ -237,10 +237,10 @@ func runLS(args []string) error {
 
 	if strings.HasPrefix(target, "s3://") {
 		bucket, prefix := syncer.NormalizeBucketAndPrefix(target, "")
-		return runLSRemote(bucket, prefix, *region, *endpoint, *threadFilter)
+		return runLSRemote(bucket, prefix, *region, *endpoint, *sessionFilter)
 	}
 	if *remote {
-		return runLSRemote("", "", *region, *endpoint, *threadFilter)
+		return runLSRemote("", "", *region, *endpoint, *sessionFilter)
 	}
 
 	summaries, err := store.DiscoverRuns(target)
@@ -250,7 +250,7 @@ func runLS(args []string) error {
 
 	var filtered []store.RunSummary
 	for _, s := range summaries {
-		if *threadFilter != "" && s.Meta.ThreadID != *threadFilter {
+		if *sessionFilter != "" && s.Meta.SessionID != *sessionFilter {
 			continue
 		}
 		filtered = append(filtered, s)
@@ -263,7 +263,7 @@ func runLS(args []string) error {
 	return renderLSTable(filtered)
 }
 
-func runLSRemote(bucket, prefix, region, endpoint, threadFilter string) error {
+func runLSRemote(bucket, prefix, region, endpoint, sessionFilter string) error {
 	cfg, _ := config.Load(config.DefaultConfigPath())
 	bucket, prefix = syncer.NormalizeBucketAndPrefix(bucket, prefix)
 	if bucket == "" {
@@ -286,11 +286,11 @@ func runLSRemote(bucket, prefix, region, endpoint, threadFilter string) error {
 	defer cancel()
 
 	runs, err := syncer.ListRemoteRuns(ctx, syncer.ListOptions{
-		Bucket:       bucket,
-		Region:       region,
-		Prefix:       prefix,
-		Endpoint:     endpoint,
-		ThreadFilter: threadFilter,
+		Bucket:        bucket,
+		Region:        region,
+		Prefix:        prefix,
+		Endpoint:      endpoint,
+		SessionFilter: sessionFilter,
 	})
 	if err != nil {
 		return err
@@ -316,7 +316,7 @@ func runLSRemote(bucket, prefix, region, endpoint, threadFilter string) error {
 
 func renderLSTable(summaries []store.RunSummary) error {
 	w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(w, "THREAD\tRUN_ID\tSTATUS\tDURATION\tPARENT\tSTARTED\tSIZE\tREMOTE")
+	fmt.Fprintln(w, "SESSION\tRUN_ID\tSTATUS\tDURATION\tPARENT\tSTARTED\tSIZE\tREMOTE")
 	for _, s := range summaries {
 		started := "-"
 		if s.Meta.StartTimeNS > 0 {
@@ -341,7 +341,7 @@ func renderLSTable(summaries []store.RunSummary) error {
 			remote = "s3://" + s.Meta.S3Bucket
 		}
 		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
-			s.Meta.ThreadID, s.Meta.RunID, status, dur, parent, started, formatBytes(s.SizeBytes), remote)
+			s.Meta.SessionID, s.Meta.RunID, status, dur, parent, started, formatBytes(s.SizeBytes), remote)
 	}
 	return w.Flush()
 }
@@ -359,7 +359,7 @@ func runExport(args []string) error {
 	}
 
 	if len(pos) < 1 {
-		return fmt.Errorf("usage: drifting export <run_id|thread/run|path|s3://...> [--format perfetto] [-o trace.json]")
+		return fmt.Errorf("usage: drifting export <run_id|session/run|path|s3://...> [--format perfetto] [-o trace.json]")
 	}
 	if *format != "perfetto" && *format != "chrome" {
 		return fmt.Errorf("unsupported format %q (supported: perfetto)", *format)

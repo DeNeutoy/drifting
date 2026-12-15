@@ -26,17 +26,17 @@ import (
 )
 
 type activeRun struct {
-	threadID  string
+	sessionID string
 	runID     string
 	meta      store.RunMeta
 	db        *store.DB
 	lastWrite time.Time
 }
 
-// Receiver implements an OTLP/HTTP endpoint (/v1/traces, /v1/logs) using a thread/run model:
-//   - thread_id groups a logical conversation or task (folder/S3 prefix)
+// Receiver implements an OTLP/HTTP endpoint (/v1/traces, /v1/logs) using a session/run model:
+//   - session_id groups a logical conversation or task (folder/S3 prefix)
 //   - run_id is a single continuous execution window (one immutable trace.db once finished)
-//   - after SessionTimeout of inactivity on a thread, the run finalizes and subsequent traffic
+//   - after SessionTimeout of inactivity on a session, the run finalizes and subsequent traffic
 //     starts a new run_id linked via parent_run_id.
 type Receiver struct {
 	sessionsDir    string
@@ -45,9 +45,9 @@ type Receiver struct {
 	sessionTimeout time.Duration
 	nowFunc        func() time.Time
 
-	mu       sync.Mutex
-	byRun    map[string]*activeRun // runID -> activeRun
-	byThread map[string]*activeRun // threadID -> current activeRun
+	mu        sync.Mutex
+	byRun     map[string]*activeRun // runID -> activeRun
+	bySession map[string]*activeRun // sessionID -> current activeRun
 }
 
 // Options configures a Receiver.
@@ -80,13 +80,13 @@ func NewReceiver(opts Options) *Receiver {
 		sessionTimeout: opts.SessionTimeout,
 		nowFunc:        opts.NowFunc,
 		byRun:          make(map[string]*activeRun),
-		byThread:       make(map[string]*activeRun),
+		bySession:      make(map[string]*activeRun),
 	}
 }
 
-// StartRun explicitly starts a new run inside threadID (or "default"), optionally forking from parentRunID.
-func (r *Receiver) StartRun(threadID, runID, parentRunID, name, s3Prefix string) (store.RunMeta, string, error) {
-	threadID = store.SanitizeID(threadID)
+// StartRun explicitly starts a new run inside sessionID (or "default"), optionally forking from parentRunID.
+func (r *Receiver) StartRun(sessionID, runID, parentRunID, name, s3Prefix string) (store.RunMeta, string, error) {
+	sessionID = store.SanitizeID(sessionID)
 	if runID == "" {
 		runID = store.NewRunID()
 	} else {
@@ -94,11 +94,11 @@ func (r *Receiver) StartRun(threadID, runID, parentRunID, name, s3Prefix string)
 	}
 
 	r.mu.Lock()
-	// If another run is currently active on this thread, finalize it first.
+	// If another run is currently active on this session, finalize it first.
 	var prevToFinish *activeRun
-	if existing, ok := r.byThread[threadID]; ok && existing.runID != runID {
+	if existing, ok := r.bySession[sessionID]; ok && existing.runID != runID {
 		prevToFinish = existing
-		delete(r.byThread, threadID)
+		delete(r.bySession, sessionID)
 		delete(r.byRun, existing.runID)
 		if parentRunID == "" {
 			parentRunID = existing.runID
@@ -117,10 +117,10 @@ func (r *Receiver) StartRun(threadID, runID, parentRunID, name, s3Prefix string)
 		return existing.meta, existing.db.Path(), nil
 	}
 	if parentRunID == "" {
-		parentRunID = store.LatestRunInThread(r.sessionsDir, threadID)
+		parentRunID = store.LatestRunInSession(r.sessionsDir, sessionID)
 	}
 
-	run, err := r.openNewRunLocked(threadID, runID, parentRunID, name, "", s3Prefix)
+	run, err := r.openNewRunLocked(sessionID, runID, parentRunID, name, "", s3Prefix)
 	if err != nil {
 		return store.RunMeta{}, "", err
 	}
@@ -157,25 +157,25 @@ func (r *Receiver) UpdateRunMeta(runID string, fn func(*store.RunMeta)) error {
 	return store.WriteMeta(filepath.Dir(db.Path()), metaCopy)
 }
 
-// FinishRun finalizes a run by run_id (or by thread_id if no active run matches run_id directly).
-func (r *Receiver) FinishRun(runOrThreadID string) error {
-	return r.FinishRunWithStatus(runOrThreadID, "finished")
+// FinishRun finalizes a run by run_id (or by session_id if no active run matches run_id directly).
+func (r *Receiver) FinishRun(runOrSessionID string) error {
+	return r.FinishRunWithStatus(runOrSessionID, "finished")
 }
 
 // FinishRunWithStatus finalizes a run with an explicit final status ("finished" or "failed").
-func (r *Receiver) FinishRunWithStatus(runOrThreadID, status string) error {
+func (r *Receiver) FinishRunWithStatus(runOrSessionID, status string) error {
 	if status == "" {
 		status = "finished"
 	}
 	r.mu.Lock()
-	run, ok := r.byRun[runOrThreadID]
+	run, ok := r.byRun[runOrSessionID]
 	if !ok {
-		run, ok = r.byThread[store.SanitizeID(runOrThreadID)]
+		run, ok = r.bySession[store.SanitizeID(runOrSessionID)]
 	}
 	if ok {
 		delete(r.byRun, run.runID)
-		if cur := r.byThread[run.threadID]; cur == run {
-			delete(r.byThread, run.threadID)
+		if cur := r.bySession[run.sessionID]; cur == run {
+			delete(r.bySession, run.sessionID)
 		}
 	}
 	r.mu.Unlock()
@@ -186,9 +186,9 @@ func (r *Receiver) FinishRunWithStatus(runOrThreadID, status string) error {
 
 	// Fall back to stopping a standalone externally registered DB in replicator.
 	if r.replicator != nil {
-		return r.replicator.Stop(runOrThreadID)
+		return r.replicator.Stop(runOrSessionID)
 	}
-	return fmt.Errorf("run %s not found", runOrThreadID)
+	return fmt.Errorf("run %s not found", runOrSessionID)
 }
 
 // FinishAll finalizes all active runs cleanly (called on daemon shutdown).
@@ -199,7 +199,7 @@ func (r *Receiver) FinishAll() {
 		runs = append(runs, run)
 	}
 	r.byRun = make(map[string]*activeRun)
-	r.byThread = make(map[string]*activeRun)
+	r.bySession = make(map[string]*activeRun)
 	r.mu.Unlock()
 
 	for _, run := range runs {
@@ -240,15 +240,15 @@ func (r *Receiver) ReapIdleOnce() {
 		if now.Sub(run.lastWrite) >= r.sessionTimeout {
 			expired = append(expired, run)
 			delete(r.byRun, run.runID)
-			if cur := r.byThread[run.threadID]; cur == run {
-				delete(r.byThread, run.threadID)
+			if cur := r.bySession[run.sessionID]; cur == run {
+				delete(r.bySession, run.sessionID)
 			}
 		}
 	}
 	r.mu.Unlock()
 
 	for _, run := range expired {
-		log.Printf("otlp: session timeout (%s) reached for %s/%s, finalizing", r.sessionTimeout, run.threadID, run.runID)
+		log.Printf("otlp: session timeout (%s) reached for %s/%s, finalizing", r.sessionTimeout, run.sessionID, run.runID)
 		r.finalizeRun(run, "finished")
 	}
 }
@@ -266,7 +266,7 @@ func (r *Receiver) finalizeRun(run *activeRun, status string) error {
 
 	if r.replicator != nil {
 		if err := r.replicator.Stop(run.runID); err != nil {
-			log.Printf("otlp: replicator stop warning for %s/%s: %v", run.threadID, run.runID, err)
+			log.Printf("otlp: replicator stop warning for %s/%s: %v", run.sessionID, run.runID, err)
 			return err
 		}
 	}
@@ -292,31 +292,27 @@ func (r *Receiver) Handler() http.Handler {
 			return
 		}
 
-		var hintThread, hintRun string
+		var hintSession, hintRun string
 		switch routeKind {
-		case "thread":
-			hintThread = routeID
+		case "session":
+			hintSession = routeID
 		case "run":
 			hintRun = routeID
 		}
-		if hintThread == "" {
-			hintThread = strings.TrimSpace(req.Header.Get("X-Drifting-Thread"))
+		if hintSession == "" {
+			hintSession = strings.TrimSpace(req.Header.Get("X-Drifting-Session"))
 		}
 		if hintRun == "" {
 			hintRun = strings.TrimSpace(req.Header.Get("X-Drifting-Run"))
-		}
-		if hintRun == "" {
-			// Backward-compatible header alias
-			hintRun = strings.TrimSpace(req.Header.Get("X-Drifting-Session"))
 		}
 		parentHint := strings.TrimSpace(req.Header.Get("X-Drifting-Parent-Run"))
 		prefixOverride := strings.TrimSpace(req.Header.Get("X-Drifting-Prefix"))
 
 		switch signal {
 		case "traces":
-			r.handleTraces(w, req, hintThread, hintRun, parentHint, prefixOverride)
+			r.handleTraces(w, req, hintSession, hintRun, parentHint, prefixOverride)
 		case "logs":
-			r.handleLogs(w, req, hintThread, hintRun, parentHint, prefixOverride)
+			r.handleLogs(w, req, hintSession, hintRun, parentHint, prefixOverride)
 		default:
 			http.NotFound(w, req)
 		}
@@ -325,8 +321,8 @@ func (r *Receiver) Handler() http.Handler {
 
 // parseOTLPPath supports:
 //   - /v1/traces, /v1/logs
-//   - /t/<thread_id>/v1/traces, /t/<thread_id>/v1/logs
-//   - /s/<run_id>/v1/traces, /s/<run_id>/v1/logs
+//   - /s/<session_id>/v1/traces, /s/<session_id>/v1/logs
+//   - /r/<run_id>/v1/traces, /r/<run_id>/v1/logs
 func parseOTLPPath(p string) (kind, id, signal string, ok bool) {
 	p = path.Clean(p)
 	switch p {
@@ -338,16 +334,16 @@ func parseOTLPPath(p string) (kind, id, signal string, ok bool) {
 	parts := strings.Split(strings.TrimPrefix(p, "/"), "/")
 	if len(parts) == 4 && parts[1] != "" && parts[2] == "v1" && (parts[3] == "traces" || parts[3] == "logs") {
 		switch parts[0] {
-		case "t":
-			return "thread", parts[1], parts[3], true
 		case "s":
+			return "session", parts[1], parts[3], true
+		case "r":
 			return "run", parts[1], parts[3], true
 		}
 	}
 	return "", "", "", false
 }
 
-func (r *Receiver) handleTraces(w http.ResponseWriter, req *http.Request, hintThread, hintRun, parentHint, prefixOverride string) {
+func (r *Receiver) handleTraces(w http.ResponseWriter, req *http.Request, hintSession, hintRun, parentHint, prefixOverride string) {
 	body, err := readBody(req)
 	if err != nil {
 		http.Error(w, fmt.Sprintf("read body: %v", err), http.StatusBadRequest)
@@ -368,10 +364,10 @@ func (r *Receiver) handleTraces(w http.ResponseWriter, req *http.Request, hintTh
 		}
 	}
 
-	spans, svcName, attrThread := extractSpans(&payload)
+	spans, svcName, attrSession := extractSpans(&payload)
 	if len(spans) > 0 {
-		threadID := firstNonEmpty(hintThread, attrThread, svcName, "default")
-		run, err := r.resolveRun(threadID, hintRun, parentHint, svcName, prefixOverride)
+		sessionID := firstNonEmpty(hintSession, attrSession, svcName, "default")
+		run, err := r.resolveRun(sessionID, hintRun, parentHint, svcName, prefixOverride)
 		if err != nil {
 			http.Error(w, fmt.Sprintf("resolve run: %v", err), http.StatusInternalServerError)
 			return
@@ -386,7 +382,7 @@ func (r *Receiver) handleTraces(w http.ResponseWriter, req *http.Request, hintTh
 	writeOTLPResponse(w, isJSON, &collectortracepb.ExportTraceServiceResponse{})
 }
 
-func (r *Receiver) handleLogs(w http.ResponseWriter, req *http.Request, hintThread, hintRun, parentHint, prefixOverride string) {
+func (r *Receiver) handleLogs(w http.ResponseWriter, req *http.Request, hintSession, hintRun, parentHint, prefixOverride string) {
 	body, err := readBody(req)
 	if err != nil {
 		http.Error(w, fmt.Sprintf("read body: %v", err), http.StatusBadRequest)
@@ -407,10 +403,10 @@ func (r *Receiver) handleLogs(w http.ResponseWriter, req *http.Request, hintThre
 		}
 	}
 
-	records, svcName, attrThread := extractLogs(&payload)
+	records, svcName, attrSession := extractLogs(&payload)
 	if len(records) > 0 {
-		threadID := firstNonEmpty(hintThread, attrThread, svcName, "default")
-		run, err := r.resolveRun(threadID, hintRun, parentHint, svcName, prefixOverride)
+		sessionID := firstNonEmpty(hintSession, attrSession, svcName, "default")
+		run, err := r.resolveRun(sessionID, hintRun, parentHint, svcName, prefixOverride)
 		if err != nil {
 			http.Error(w, fmt.Sprintf("resolve run: %v", err), http.StatusInternalServerError)
 			return
@@ -425,13 +421,13 @@ func (r *Receiver) handleLogs(w http.ResponseWriter, req *http.Request, hintThre
 	writeOTLPResponse(w, isJSON, &collectorlogspb.ExportLogsServiceResponse{})
 }
 
-func (r *Receiver) resolveRun(threadID, explicitRunID, parentHint, serviceName, prefixOverride string) (*activeRun, error) {
-	threadID = store.SanitizeID(threadID)
+func (r *Receiver) resolveRun(sessionID, explicitRunID, parentHint, serviceName, prefixOverride string) (*activeRun, error) {
+	sessionID = store.SanitizeID(sessionID)
 	now := r.nowFunc()
 
 	r.mu.Lock()
 
-	// 1) Explicit run_id route (/s/<run_id> or X-Drifting-Run)
+	// 1) Explicit run_id route (/r/<run_id> or X-Drifting-Run)
 	if explicitRunID != "" {
 		explicitRunID = store.SanitizeID(explicitRunID)
 		if run, ok := r.byRun[explicitRunID]; ok {
@@ -440,29 +436,29 @@ func (r *Receiver) resolveRun(threadID, explicitRunID, parentHint, serviceName, 
 		}
 		parentID := parentHint
 		if parentID == "" {
-			parentID = store.LatestRunInThread(r.sessionsDir, threadID)
+			parentID = store.LatestRunInSession(r.sessionsDir, sessionID)
 		}
-		run, err := r.openNewRunLocked(threadID, explicitRunID, parentID, "", serviceName, prefixOverride)
+		run, err := r.openNewRunLocked(sessionID, explicitRunID, parentID, "", serviceName, prefixOverride)
 		r.mu.Unlock()
 		return run, err
 	}
 
-	// 2) Thread-based browser-style session window
+	// 2) Browser-style session inactivity window
 	var expired *activeRun
-	if existing, ok := r.byThread[threadID]; ok {
+	if existing, ok := r.bySession[sessionID]; ok {
 		if now.Sub(existing.lastWrite) < r.sessionTimeout {
 			r.mu.Unlock()
 			return existing, nil
 		}
 		// Existing run timed out -> roll over to a new linked run!
 		expired = existing
-		delete(r.byThread, threadID)
+		delete(r.bySession, sessionID)
 		delete(r.byRun, existing.runID)
 	}
 	r.mu.Unlock()
 
 	if expired != nil {
-		log.Printf("otlp: rolling over idle thread %s (previous run %s)", threadID, expired.runID)
+		log.Printf("otlp: rolling over idle session %s (previous run %s)", sessionID, expired.runID)
 		r.finalizeRun(expired, "finished")
 	}
 
@@ -470,7 +466,7 @@ func (r *Receiver) resolveRun(threadID, explicitRunID, parentHint, serviceName, 
 	defer r.mu.Unlock()
 
 	// Re-check in case another goroutine opened a run while we finalized.
-	if existing, ok := r.byThread[threadID]; ok {
+	if existing, ok := r.bySession[sessionID]; ok {
 		return existing, nil
 	}
 
@@ -479,15 +475,15 @@ func (r *Receiver) resolveRun(threadID, explicitRunID, parentHint, serviceName, 
 		parentID = expired.runID
 	}
 	if parentID == "" {
-		parentID = store.LatestRunInThread(r.sessionsDir, threadID)
+		parentID = store.LatestRunInSession(r.sessionsDir, sessionID)
 	}
 
 	newRunID := store.NewRunID()
-	return r.openNewRunLocked(threadID, newRunID, parentID, "", serviceName, prefixOverride)
+	return r.openNewRunLocked(sessionID, newRunID, parentID, "", serviceName, prefixOverride)
 }
 
-func (r *Receiver) openNewRunLocked(threadID, runID, parentRunID, name, serviceName, prefixOverride string) (*activeRun, error) {
-	runDir := filepath.Join(r.sessionsDir, threadID, runID)
+func (r *Receiver) openNewRunLocked(sessionID, runID, parentRunID, name, serviceName, prefixOverride string) (*activeRun, error) {
+	runDir := filepath.Join(r.sessionsDir, sessionID, runID)
 	dbPath := filepath.Join(runDir, "trace.db")
 
 	db, err := store.Open(dbPath)
@@ -499,7 +495,7 @@ func (r *Receiver) openNewRunLocked(threadID, runID, parentRunID, name, serviceN
 	if basePrefix == "" {
 		basePrefix = r.defaultPrefix
 	}
-	s3Prefix := path.Join(basePrefix, threadID, runID)
+	s3Prefix := path.Join(basePrefix, sessionID, runID)
 
 	var s3Bucket, s3Endpoint string
 	if r.replicator != nil {
@@ -509,7 +505,7 @@ func (r *Receiver) openNewRunLocked(threadID, runID, parentRunID, name, serviceN
 
 	now := r.nowFunc()
 	meta := store.RunMeta{
-		ThreadID:    threadID,
+		SessionID:   sessionID,
 		RunID:       runID,
 		ParentRunID: parentRunID,
 		Name:        name,
@@ -531,20 +527,20 @@ func (r *Receiver) openNewRunLocked(threadID, runID, parentRunID, name, serviceN
 
 	if r.replicator != nil {
 		if err := r.replicator.Start(runID, dbPath, s3Prefix); err != nil {
-			log.Printf("otlp: warning: replicator.Start(%s/%s) failed: %v", threadID, runID, err)
+			log.Printf("otlp: warning: replicator.Start(%s/%s) failed: %v", sessionID, runID, err)
 		}
 	}
 
 	run := &activeRun{
-		threadID:  threadID,
+		sessionID: sessionID,
 		runID:     runID,
 		meta:      meta,
 		db:        db,
 		lastWrite: now,
 	}
 	r.byRun[runID] = run
-	r.byThread[threadID] = run
-	log.Printf("otlp: opened run %s/%s (parent=%q db=%s)", threadID, runID, parentRunID, dbPath)
+	r.bySession[sessionID] = run
+	log.Printf("otlp: opened run %s/%s (parent=%q db=%s)", sessionID, runID, parentRunID, dbPath)
 	return run, nil
 }
 
@@ -595,8 +591,8 @@ func writeOTLPResponse(w http.ResponseWriter, isJSON bool, msg proto.Message) {
 	_, _ = w.Write(b)
 }
 
-func extractThreadFromMap(m map[string]any) string {
-	for _, k := range []string{"gen_ai.conversation.id", "session.id", "thread.id"} {
+func extractSessionFromMap(m map[string]any) string {
+	for _, k := range []string{"session.id", "gen_ai.conversation.id"} {
 		if v, ok := m[k].(string); ok && strings.TrimSpace(v) != "" {
 			return strings.TrimSpace(v)
 		}
@@ -606,7 +602,7 @@ func extractThreadFromMap(m map[string]any) string {
 
 func extractSpans(req *collectortracepb.ExportTraceServiceRequest) ([]store.Span, string, string) {
 	var out []store.Span
-	var firstService, firstThread string
+	var firstService, firstSession string
 
 	for _, rs := range req.GetResourceSpans() {
 		resMap := kvListToMap(rs.GetResource().GetAttributes())
@@ -614,8 +610,8 @@ func extractSpans(req *collectortracepb.ExportTraceServiceRequest) ([]store.Span
 		if firstService == "" && svc != "" {
 			firstService = svc
 		}
-		if firstThread == "" {
-			firstThread = extractThreadFromMap(resMap)
+		if firstSession == "" {
+			firstSession = extractSessionFromMap(resMap)
 		}
 		resJSON := mustJSON(resMap, "{}")
 
@@ -623,8 +619,8 @@ func extractSpans(req *collectortracepb.ExportTraceServiceRequest) ([]store.Span
 			scopeName := ss.GetScope().GetName()
 			for _, sp := range ss.GetSpans() {
 				attrMap := kvListToMap(sp.GetAttributes())
-				if firstThread == "" {
-					firstThread = extractThreadFromMap(attrMap)
+				if firstSession == "" {
+					firstSession = extractSessionFromMap(attrMap)
 				}
 
 				startNS := int64(sp.GetStartTimeUnixNano())
@@ -680,12 +676,12 @@ func extractSpans(req *collectortracepb.ExportTraceServiceRequest) ([]store.Span
 			}
 		}
 	}
-	return out, firstService, firstThread
+	return out, firstService, firstSession
 }
 
 func extractLogs(req *collectorlogspb.ExportLogsServiceRequest) ([]store.LogRecord, string, string) {
 	var out []store.LogRecord
-	var firstService, firstThread string
+	var firstService, firstSession string
 
 	for _, rl := range req.GetResourceLogs() {
 		resMap := kvListToMap(rl.GetResource().GetAttributes())
@@ -693,8 +689,8 @@ func extractLogs(req *collectorlogspb.ExportLogsServiceRequest) ([]store.LogReco
 		if firstService == "" && svc != "" {
 			firstService = svc
 		}
-		if firstThread == "" {
-			firstThread = extractThreadFromMap(resMap)
+		if firstSession == "" {
+			firstSession = extractSessionFromMap(resMap)
 		}
 
 		for _, sl := range rl.GetScopeLogs() {
@@ -724,8 +720,8 @@ func extractLogs(req *collectorlogspb.ExportLogsServiceRequest) ([]store.LogReco
 				}
 
 				attrs := kvListToMap(lr.GetAttributes())
-				if firstThread == "" {
-					firstThread = extractThreadFromMap(attrs)
+				if firstSession == "" {
+					firstSession = extractSessionFromMap(attrs)
 				}
 				if svc != "" {
 					if _, exists := attrs["service.name"]; !exists {
@@ -745,7 +741,7 @@ func extractLogs(req *collectorlogspb.ExportLogsServiceRequest) ([]store.LogReco
 			}
 		}
 	}
-	return out, firstService, firstThread
+	return out, firstService, firstSession
 }
 
 func firstNonEmpty(vals ...string) string {

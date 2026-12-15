@@ -32,7 +32,7 @@ const maxDiffBytes = 2 << 20 // 2 MiB cap for inline git diff artifacts
 // Options configures a self-contained `drifting run` execution.
 type Options struct {
 	Command     []string
-	ThreadID    string
+	SessionID   string
 	RunID       string
 	ParentRunID string
 	Name        string
@@ -47,7 +47,7 @@ type Options struct {
 
 // Result describes the outcome of a wrapped execution.
 type Result struct {
-	ThreadID  string
+	SessionID string
 	RunID     string
 	DBPath    string
 	RemoteURL string
@@ -86,11 +86,11 @@ func Execute(opts Options) (*Result, error) {
 		cfg.Prefix = strings.Trim(opts.Prefix, "/")
 	}
 
-	threadID := opts.ThreadID
-	if threadID == "" {
-		threadID = defaultThreadFromCommand(opts.Command)
+	sessionID := opts.SessionID
+	if sessionID == "" {
+		sessionID = defaultSessionFromCommand(opts.Command)
 	}
-	threadID = store.SanitizeID(threadID)
+	sessionID = store.SanitizeID(sessionID)
 
 	cwd, _ := os.Getwd()
 	hostname, _ := os.Hostname()
@@ -118,7 +118,7 @@ func Execute(opts Options) (*Result, error) {
 		_ = httpSrv.Serve(ln)
 	}()
 
-	meta, dbPath, err := rec.StartRun(threadID, opts.RunID, opts.ParentRunID, opts.Name, cfg.Prefix)
+	meta, dbPath, err := rec.StartRun(sessionID, opts.RunID, opts.ParentRunID, opts.Name, cfg.Prefix)
 	if err != nil {
 		_ = httpSrv.Close()
 		return nil, fmt.Errorf("start run: %w", err)
@@ -158,13 +158,13 @@ func Execute(opts Options) (*Result, error) {
 	// Prepare child command with injected standard OTel env vars.
 	cmd := exec.Command(opts.Command[0], opts.Command[1:]...)
 	cmd.Stdin = opts.Stdin
-	otlpBase := fmt.Sprintf("http://%s/s/%s", otlpAddr, meta.RunID)
+	otlpBase := fmt.Sprintf("http://%s/r/%s", otlpAddr, meta.RunID)
 	cmd.Env = mergeEnv(os.Environ(), map[string]string{
 		"OTEL_EXPORTER_OTLP_ENDPOINT":        otlpBase,
 		"OTEL_EXPORTER_OTLP_TRACES_ENDPOINT": otlpBase + "/v1/traces",
 		"OTEL_EXPORTER_OTLP_LOGS_ENDPOINT":   otlpBase + "/v1/logs",
 		"OTEL_EXPORTER_OTLP_PROTOCOL":        "http/protobuf",
-		"DRIFTING_THREAD_ID":                 meta.ThreadID,
+		"DRIFTING_SESSION_ID":                meta.SessionID,
 		"DRIFTING_RUN_ID":                    meta.RunID,
 	})
 
@@ -298,7 +298,7 @@ func Execute(opts Options) (*Result, error) {
 	uploadErr := rec.FinishRunWithStatus(meta.RunID, status)
 
 	return &Result{
-		ThreadID:  meta.ThreadID,
+		SessionID: meta.SessionID,
 		RunID:     meta.RunID,
 		DBPath:    dbPath,
 		RemoteURL: meta.RemoteURL(),
@@ -487,7 +487,7 @@ func parseGitStatusV2(out string) gitSnapshot {
 	return snap
 }
 
-func defaultThreadFromCommand(argv []string) string {
+func defaultSessionFromCommand(argv []string) string {
 	if len(argv) == 0 {
 		return "default"
 	}

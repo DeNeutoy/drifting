@@ -79,10 +79,10 @@ CREATE TABLE IF NOT EXISTS artifacts (
 CREATE INDEX IF NOT EXISTS idx_artifacts_key ON artifacts(key);
 `
 
-// RunMeta holds metadata for a single execution run within a logical thread.
-// Layout: <sessions_dir>/<thread_id>/<run_id>/trace.db
+// RunMeta holds metadata for a single execution run within a logical session.
+// Layout: <sessions_dir>/<session_id>/<run_id>/trace.db
 type RunMeta struct {
-	ThreadID    string   `json:"thread_id"`
+	SessionID   string   `json:"session_id"`
 	RunID       string   `json:"run_id"`
 	ParentRunID string   `json:"parent_run_id,omitempty"`
 	Name        string   `json:"name,omitempty"`
@@ -211,7 +211,7 @@ func NewRunID() string {
 	return fmt.Sprintf("%s-%s", time.Now().UTC().Format("20060102-150405"), hex.EncodeToString(b[:]))
 }
 
-// SanitizeID normalizes a thread_id or run_id into a safe single path segment.
+// SanitizeID normalizes a session_id or run_id into a safe single path segment.
 func SanitizeID(raw string) string {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
@@ -330,7 +330,7 @@ func (d *DB) SetRunInfo(meta RunMeta) error {
 	defer d.mu.Unlock()
 
 	kv := map[string]string{
-		"thread_id":     meta.ThreadID,
+		"session_id":    meta.SessionID,
 		"run_id":        meta.RunID,
 		"parent_run_id": meta.ParentRunID,
 		"name":          meta.Name,
@@ -374,7 +374,7 @@ func (d *DB) SetRunInfo(meta RunMeta) error {
 	defer stmt.Close()
 
 	for k, v := range kv {
-		if v == "" && k != "status" && k != "thread_id" && k != "run_id" {
+		if v == "" && k != "status" && k != "session_id" && k != "run_id" {
 			continue
 		}
 		if _, err := stmt.Exec(k, v); err != nil {
@@ -731,14 +731,9 @@ func (d *DB) ReadRunInfo() (RunMeta, error) {
 		info[k] = v
 	}
 
-	runID := info["run_id"]
-	if runID == "" {
-		runID = info["session_id"] // backward compat with older DBs
-	}
-
 	meta := RunMeta{
-		ThreadID:    info["thread_id"],
-		RunID:       runID,
+		SessionID:   info["session_id"],
+		RunID:       info["run_id"],
 		ParentRunID: info["parent_run_id"],
 		Name:        info["name"],
 		ServiceName: info["service_name"],
@@ -789,8 +784,8 @@ func ReadSummary(dbPath string) (*RunSummary, error) {
 	if meta.RunID == "" {
 		meta.RunID = filepath.Base(runDir)
 	}
-	if meta.ThreadID == "" {
-		meta.ThreadID = filepath.Base(filepath.Dir(runDir))
+	if meta.SessionID == "" {
+		meta.SessionID = filepath.Base(filepath.Dir(runDir))
 	}
 
 	var sizeBytes int64
@@ -862,10 +857,10 @@ func DiscoverRuns(rootDir string) ([]RunSummary, error) {
 	return results, err
 }
 
-// LatestRunInThread returns the most recent run_id found on disk under <rootDir>/<threadID>/.
-func LatestRunInThread(rootDir, threadID string) string {
-	threadDir := filepath.Join(rootDir, threadID)
-	entries, err := os.ReadDir(threadDir)
+// LatestRunInSession returns the most recent run_id found on disk under <rootDir>/<sessionID>/.
+func LatestRunInSession(rootDir, sessionID string) string {
+	sessionDir := filepath.Join(rootDir, sessionID)
+	entries, err := os.ReadDir(sessionDir)
 	if err != nil {
 		return ""
 	}
@@ -874,7 +869,7 @@ func LatestRunInThread(rootDir, threadID string) string {
 		if !e.IsDir() {
 			continue
 		}
-		if _, err := os.Stat(filepath.Join(threadDir, e.Name(), "trace.db")); err == nil {
+		if _, err := os.Stat(filepath.Join(sessionDir, e.Name(), "trace.db")); err == nil {
 			runIDs = append(runIDs, e.Name())
 		}
 	}
@@ -885,7 +880,7 @@ func LatestRunInThread(rootDir, threadID string) string {
 	return runIDs[len(runIDs)-1]
 }
 
-// FindRunDB locates trace.db for a run ID, <thread>/<run>, or direct path under rootDir.
+// FindRunDB locates trace.db for a run ID, <session>/<run>, or direct path under rootDir.
 func FindRunDB(rootDir, idOrPath string) (string, error) {
 	if fi, err := os.Stat(idOrPath); err == nil {
 		if fi.IsDir() {
@@ -898,7 +893,7 @@ func FindRunDB(rootDir, idOrPath string) (string, error) {
 		}
 	}
 
-	// Direct <thread>/<run> match under rootDir
+	// Direct <session>/<run> match under rootDir
 	candidate := filepath.Join(rootDir, idOrPath, "trace.db")
 	if _, err := os.Stat(candidate); err == nil {
 		return candidate, nil

@@ -9,13 +9,13 @@ Simulates one agent debugging a failing test, emitting nested spans + correlated
 **Option A — Zero-daemon one-liner (`drifting run`):**
 ```bash
 # Automatically injects OTLP env vars, captures stdout/stderr, git diff, and CPU/RSS
-./bin/drifting run --thread fix-auth-bug -- uv run examples/agent_demo.py --thread fix-auth-bug
+./bin/drifting run --session fix-auth-bug -- uv run examples/agent_demo.py --session fix-auth-bug
 
-# Inspect the recorded run in your terminal (by thread or explicit run ID)
-./bin/drifting show --thread fix-auth-bug
+# Inspect the recorded run in your terminal (by session or explicit run ID)
+./bin/drifting show --session fix-auth-bug
 
 # View the captured git diff, list all runs, or export to Perfetto (https://ui.perfetto.dev)
-./bin/drifting show --thread fix-auth-bug --artifact git.diff.end
+./bin/drifting show --session fix-auth-bug --artifact git.diff.end
 ./bin/drifting ls
 ./bin/drifting export <run_id> -o trace.json
 ```
@@ -26,10 +26,10 @@ Simulates one agent debugging a failing test, emitting nested spans + correlated
 ./bin/drifting daemon --session-timeout 15s
 
 # Terminal 2: watch live
-./bin/drifting tail --thread fix-auth-bug
+./bin/drifting tail --session fix-auth-bug
 
 # Terminal 3: run agent
-OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:4318 uv run examples/agent_demo.py --thread fix-auth-bug
+OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:4318 uv run examples/agent_demo.py --session fix-auth-bug
 ```
 
 ---
@@ -41,13 +41,13 @@ Runs 4 coding tasks across 2 models (`claude-sonnet` vs `gpt-4o-mini`) using pur
 **Option A — Wrapped as one self-contained run (`drifting run`):**
 Captures all 8 eval traces in a single `trace.db` alongside stdout/stderr, exit code, CPU/RSS, and git diffs — finalizing and uploading to S3 immediately on exit:
 ```bash
-./bin/drifting run --thread eval-suite -- uv run examples/eval_suite.py
-./bin/drifting show --thread eval-suite
-uv run examples/query_duckdb.py --thread eval-suite
+./bin/drifting run --session eval-suite -- uv run examples/eval_suite.py
+./bin/drifting show --session eval-suite
+uv run examples/query_duckdb.py --session eval-suite
 ```
 
 **Option B — Pure OTLP daemon (`drifting daemon`):**
-Routes each `(task, model)` into 8 separate `trace.db` runs grouped into 4 `eval-<task>` threads, finalizing automatically after `--session-timeout`:
+Routes each `(task, model)` into 8 separate `trace.db` runs grouped into 4 `eval-<task>` sessions, finalizing automatically after `--session-timeout`:
 ```bash
 # Terminal 1: start daemon (local-only, or set DRIFTING_S3_BUCKET to stream to S3)
 ./bin/drifting daemon --session-timeout 10s
@@ -66,7 +66,7 @@ uv run examples/query_duckdb.py --s3 s3://my-drifting-bucket/sessions
 
 # Or run any ad-hoc SQL query over `all_spans`, `all_logs`, and `all_runs`:
 uv run examples/query_duckdb.py --sql "
-  SELECT thread_id, COUNT(DISTINCT run_id) AS runs, COUNT(*) AS spans
+  SELECT session_id, COUNT(DISTINCT run_id) AS runs, COUNT(*) AS spans
   FROM all_spans
   GROUP BY 1
   ORDER BY 1

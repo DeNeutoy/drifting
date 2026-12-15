@@ -17,18 +17,18 @@ import (
 
 // Options configures a live terminal tailer over a sessions directory.
 type Options struct {
-	Dir          string
-	ThreadFilter string // optional: only tail runs in this thread
-	RunFilter    string // optional: only tail this run ID
-	Only         string // "all" | "spans" | "logs"
-	PollInterval time.Duration
-	Color        bool
-	Out          io.Writer
+	Dir           string
+	SessionFilter string // optional: only tail runs in this session
+	RunFilter     string // optional: only tail this run ID
+	Only          string // "all" | "spans" | "logs"
+	PollInterval  time.Duration
+	Color         bool
+	Out           io.Writer
 }
 
 type cursor struct {
 	dbPath        string
-	threadID      string
+	sessionID     string
 	runID         string
 	label         string
 	lastSpanRowID int64
@@ -91,18 +91,18 @@ func (t *Tailer) PollOnce() {
 	for _, dbPath := range dbPaths {
 		runDir := filepath.Dir(dbPath)
 		runID := filepath.Base(runDir)
-		threadID := filepath.Base(filepath.Dir(runDir))
+		sessionID := filepath.Base(filepath.Dir(runDir))
 
 		if t.opts.RunFilter != "" && runID != t.opts.RunFilter {
 			continue
 		}
-		if t.opts.ThreadFilter != "" && threadID != t.opts.ThreadFilter {
+		if t.opts.SessionFilter != "" && sessionID != t.opts.SessionFilter {
 			continue
 		}
 
 		cur := t.cursors[dbPath]
 		if cur == nil {
-			cur = &cursor{dbPath: dbPath, threadID: threadID, runID: runID, label: threadID}
+			cur = &cursor{dbPath: dbPath, sessionID: sessionID, runID: runID, label: sessionID}
 			t.cursors[dbPath] = cur
 		}
 
@@ -118,9 +118,9 @@ func (t *Tailer) PollOnce() {
 					meta = *m
 				}
 			}
-			if meta.ThreadID != "" {
-				cur.threadID = meta.ThreadID
-				cur.label = meta.ThreadID
+			if meta.SessionID != "" {
+				cur.sessionID = meta.SessionID
+				cur.label = meta.SessionID
 			}
 			if meta.Name != "" {
 				cur.label = meta.Name
@@ -132,12 +132,12 @@ func (t *Tailer) PollOnce() {
 			if status == "finished" {
 				cur.finished = true
 			}
-			fmt.Fprintf(t.opts.Out, "%s\n", t.formatBanner(cur.threadID, cur.runID, meta.ParentRunID, status))
+			fmt.Fprintf(t.opts.Out, "%s\n", t.formatBanner(cur.sessionID, cur.runID, meta.ParentRunID, status))
 			cur.announced = true
 		} else if !cur.finished {
 			if _, err := os.Stat(filepath.Join(runDir, ".done")); err == nil {
 				cur.finished = true
-				finishedBanners = append(finishedBanners, t.formatBanner(cur.threadID, cur.runID, "", "finished"))
+				finishedBanners = append(finishedBanners, t.formatBanner(cur.sessionID, cur.runID, "", "finished"))
 			}
 		}
 
@@ -201,12 +201,12 @@ func (t *Tailer) discoverDBs() []string {
 	return paths
 }
 
-func (t *Tailer) formatBanner(threadID, runID, parentRunID, status string) string {
+func (t *Tailer) formatBanner(sessionID, runID, parentRunID, status string) string {
 	parentPart := ""
 	if parentRunID != "" {
 		parentPart = fmt.Sprintf(" (parent=%s)", parentRunID)
 	}
-	text := fmt.Sprintf("── %s / %s%s [%s] ──", threadID, runID, parentPart, status)
+	text := fmt.Sprintf("── %s / %s%s [%s] ──", sessionID, runID, parentPart, status)
 	return t.colorize("36", text)
 }
 

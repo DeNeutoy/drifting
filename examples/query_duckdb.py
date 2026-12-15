@@ -20,7 +20,7 @@ Usage:
     uv run examples/query_duckdb.py --s3 s3://my-drifting-bucket/sessions
 
     # Run any ad-hoc SQL query over `all_spans`, `all_logs`, and `all_runs`
-    uv run examples/query_duckdb.py --sql "SELECT thread_id, COUNT(*) AS spans FROM all_spans GROUP BY 1"
+    uv run examples/query_duckdb.py --sql "SELECT session_id, COUNT(*) AS spans FROM all_spans GROUP BY 1"
 """
 
 from __future__ import annotations
@@ -34,7 +34,7 @@ import duckdb
 
 
 def sync_finalized_from_s3(s3_uri: str, cache_dir: Path, region: str | None, endpoint: str | None) -> Path:
-    """Download finalized `<prefix>/<thread>/<run>/trace.db` files from S3 into cache_dir.
+    """Download finalized `<prefix>/<session>/<run>/trace.db` files from S3 into cache_dir.
 
     Already-downloaded runs are skipped because finished trace.db objects are immutable.
     """
@@ -65,7 +65,7 @@ def sync_finalized_from_s3(s3_uri: str, cache_dir: Path, region: str | None, end
     for page in paginator.paginate(Bucket=bucket, Prefix=prefix):
         for obj in page.get("Contents", []):
             key: str = obj["Key"]
-            # Match finalized `<prefix><thread>/<run>/trace.db`, skipping Litestream `live/trace.db`
+            # Match finalized `<prefix><session>/<run>/trace.db`, skipping Litestream `live/trace.db`
             if not key.endswith("/trace.db") or key.endswith("/live/trace.db"):
                 continue
             rel = key[len(prefix):] if prefix else key
@@ -83,16 +83,16 @@ def sync_finalized_from_s3(s3_uri: str, cache_dir: Path, region: str | None, end
     return dest_root
 
 
-def discover_dbs(root_dir: Path, thread_filter: str | None) -> list[tuple[str, str, Path]]:
+def discover_dbs(root_dir: Path, session_filter: str | None) -> list[tuple[str, str, Path]]:
     dbs: list[tuple[str, str, Path]] = []
     if not root_dir.exists():
         return dbs
     for db_path in sorted(root_dir.rglob("trace.db")):
         run_id = db_path.parent.name
-        thread_id = db_path.parent.parent.name
-        if thread_filter and thread_id != thread_filter:
+        session_id = db_path.parent.parent.name
+        if session_filter and session_id != session_filter:
             continue
-        dbs.append((thread_id, run_id, db_path))
+        dbs.append((session_id, run_id, db_path))
     return dbs
 
 
@@ -106,21 +106,21 @@ def register_views(con: duckdb.DuckDBPyConnection, dbs: list[tuple[str, str, Pat
     log_selects = []
     info_selects = []
 
-    for thread_id, run_id, db_path in dbs:
-        t_lit = sql_quote(thread_id)
+    for session_id, run_id, db_path in dbs:
+        s_lit = sql_quote(session_id)
         r_lit = sql_quote(run_id)
         p_lit = sql_quote(str(db_path))
 
-        span_selects.append(f"SELECT {t_lit} AS thread_id, {r_lit} AS run_id, * FROM sqlite_scan({p_lit}, 'spans')")
-        log_selects.append(f"SELECT {t_lit} AS thread_id, {r_lit} AS run_id, * FROM sqlite_scan({p_lit}, 'logs')")
-        info_selects.append(f"SELECT {t_lit} AS thread_id, {r_lit} AS run_id, key, value FROM sqlite_scan({p_lit}, 'session_info')")
+        span_selects.append(f"SELECT {s_lit} AS session_id, {r_lit} AS run_id, * FROM sqlite_scan({p_lit}, 'spans')")
+        log_selects.append(f"SELECT {s_lit} AS session_id, {r_lit} AS run_id, * FROM sqlite_scan({p_lit}, 'logs')")
+        info_selects.append(f"SELECT {s_lit} AS session_id, {r_lit} AS run_id, key, value FROM sqlite_scan({p_lit}, 'session_info')")
 
     con.execute(f"CREATE VIEW all_spans AS {' UNION ALL '.join(span_selects)}")
     con.execute(f"CREATE VIEW all_logs  AS {' UNION ALL '.join(log_selects)}")
     con.execute(f"""
         CREATE VIEW all_runs AS
         SELECT
-            thread_id,
+            session_id,
             run_id,
             MAX(CASE WHEN key = 'parent_run_id' THEN value END) AS parent_run_id,
             MAX(CASE WHEN key = 'status'        THEN value END) AS status,
@@ -128,7 +128,7 @@ def register_views(con: duckdb.DuckDBPyConnection, dbs: list[tuple[str, str, Pat
             CAST(MAX(CASE WHEN key = 'start_time_ns' THEN value END) AS BIGINT) AS start_time_ns,
             CAST(MAX(CASE WHEN key = 'end_time_ns'   THEN value END) AS BIGINT) AS end_time_ns
         FROM ({' UNION ALL '.join(info_selects)})
-        GROUP BY thread_id, run_id
+        GROUP BY session_id, run_id
     """)
 
 
@@ -147,7 +147,7 @@ def main() -> None:
     parser.add_argument("--region", default=os.environ.get("DRIFTING_S3_REGION"), help="AWS region for --s3")
     parser.add_argument("--endpoint", default=os.environ.get("DRIFTING_S3_ENDPOINT"), help="custom S3 endpoint URL (R2/MinIO)")
     parser.add_argument("--cache-dir", type=Path, default=Path.home() / ".drifting" / "duckdb-s3-cache", help="local cache dir for --s3")
-    parser.add_argument("--thread", default="", help="optional thread_id filter")
+    parser.add_argument("--session", default="", help="optional session_id filter")
     parser.add_argument("--sql", default="", help="run a custom SQL query over all_spans / all_logs / all_runs")
     args = parser.parse_args()
 
@@ -155,7 +155,7 @@ def main() -> None:
     if args.s3:
         root_dir = sync_finalized_from_s3(args.s3, args.cache_dir, args.region, args.endpoint)
 
-    dbs = discover_dbs(root_dir, args.thread or None)
+    dbs = discover_dbs(root_dir, args.session or None)
     if not dbs:
         raise SystemExit(f"No trace.db files found under {root_dir}")
 
@@ -178,7 +178,7 @@ def main() -> None:
         """
         WITH tasks AS (
             SELECT
-                thread_id,
+                session_id,
                 run_id,
                 trace_id,
                 json_extract_string(attributes, '$."eval.model"') AS model,
@@ -189,7 +189,7 @@ def main() -> None:
         ),
         llm AS (
             SELECT
-                thread_id,
+                session_id,
                 run_id,
                 trace_id,
                 COUNT(*) AS llm_calls,
@@ -210,7 +210,7 @@ def main() -> None:
             SUM(l.in_tokens + l.out_tokens) AS total_tokens,
             ROUND(SUM(l.cost_usd), 5) AS total_cost_usd
         FROM tasks t
-        LEFT JOIN llm l USING (thread_id, run_id, trace_id)
+        LEFT JOIN llm l USING (session_id, run_id, trace_id)
         GROUP BY t.model
         ORDER BY pass_pct DESC, total_cost_usd ASC
         """,
@@ -260,18 +260,18 @@ def main() -> None:
         "4. Correlated Error Logs (JOIN all_logs <-> all_spans)",
         """
         SELECT
-            s.thread_id,
+            s.session_id,
             json_extract_string(s.resource_attributes, '$."eval.model"') AS model,
             s.name AS span_name,
             l.severity,
             l.body
         FROM all_logs l
         JOIN all_spans s
-          ON l.thread_id = s.thread_id
-         AND l.run_id    = s.run_id
-         AND l.span_id   = s.span_id
+          ON l.session_id = s.session_id
+         AND l.run_id     = s.run_id
+         AND l.span_id    = s.span_id
         WHERE l.severity = 'ERROR'
-        ORDER BY s.thread_id, model, l.timestamp_ns
+        ORDER BY s.session_id, model, l.timestamp_ns
         """,
     )
 

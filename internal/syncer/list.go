@@ -18,11 +18,11 @@ import (
 
 // ListOptions configures listing runs stored in S3.
 type ListOptions struct {
-	Bucket       string
-	Region       string
-	Prefix       string
-	Endpoint     string
-	ThreadFilter string
+	Bucket        string
+	Region        string
+	Prefix        string
+	Endpoint      string
+	SessionFilter string
 }
 
 // RemoteRun describes a single run discovered in S3.
@@ -41,7 +41,7 @@ type discoveredObject struct {
 	LastModified time.Time
 }
 
-// ListRemoteRuns discovers runs under s3://<Bucket>/<Prefix>/<thread_id>/<run_id>/
+// ListRemoteRuns discovers runs under s3://<Bucket>/<Prefix>/<session_id>/<run_id>/
 // and fetches meta.json concurrently for rich status/duration/lineage reporting.
 func ListRemoteRuns(ctx context.Context, opts ListOptions) ([]RemoteRun, error) {
 	if opts.Bucket == "" {
@@ -57,8 +57,8 @@ func ListRemoteRuns(ctx context.Context, opts ListOptions) ([]RemoteRun, error) 
 	if basePrefix != "" {
 		listPrefix = basePrefix + "/"
 	}
-	if opts.ThreadFilter != "" {
-		listPrefix += strings.Trim(opts.ThreadFilter, "/") + "/"
+	if opts.SessionFilter != "" {
+		listPrefix += strings.Trim(opts.SessionFilter, "/") + "/"
 	}
 
 	var objs []discoveredObject
@@ -85,7 +85,7 @@ func ListRemoteRuns(ctx context.Context, opts ListOptions) ([]RemoteRun, error) 
 		token = resp.NextContinuationToken
 	}
 
-	runs, metaKeys := groupRemoteObjects(opts.Bucket, basePrefix, opts.ThreadFilter, objs)
+	runs, metaKeys := groupRemoteObjects(opts.Bucket, basePrefix, opts.SessionFilter, objs)
 
 	// Best-effort concurrent fetch of meta.json for each run that has one.
 	const maxWorkers = 8
@@ -112,8 +112,8 @@ func ListRemoteRuns(ctx context.Context, opts ListOptions) ([]RemoteRun, error) 
 	return runs, nil
 }
 
-// groupRemoteObjects collapses raw S3 keys under <basePrefix>/<thread>/<run>/... into RemoteRun entries.
-func groupRemoteObjects(bucket, basePrefix, threadFilter string, objs []discoveredObject) ([]RemoteRun, []string) {
+// groupRemoteObjects collapses raw S3 keys under <basePrefix>/<session>/<run>/... into RemoteRun entries.
+func groupRemoteObjects(bucket, basePrefix, sessionFilter string, objs []discoveredObject) ([]RemoteRun, []string) {
 	type acc struct {
 		run     RemoteRun
 		metaKey string
@@ -137,11 +137,11 @@ func groupRemoteObjects(bucket, basePrefix, threadFilter string, objs []discover
 		if len(parts) < 3 {
 			continue
 		}
-		threadID, runID := parts[0], parts[1]
-		if threadID == "" || runID == "" || runID == "live" {
+		sessionID, runID := parts[0], parts[1]
+		if sessionID == "" || runID == "" || runID == "live" {
 			continue
 		}
-		if threadFilter != "" && threadID != threadFilter {
+		if sessionFilter != "" && sessionID != sessionFilter {
 			continue
 		}
 		rest := strings.Join(parts[2:], "/")
@@ -149,7 +149,7 @@ func groupRemoteObjects(bucket, basePrefix, threadFilter string, objs []discover
 			continue
 		}
 
-		id := threadID + "/" + runID
+		id := sessionID + "/" + runID
 		a, ok := byKey[id]
 		if !ok {
 			s3Prefix := id
@@ -161,11 +161,11 @@ func groupRemoteObjects(bucket, basePrefix, threadFilter string, objs []discover
 					Bucket:   bucket,
 					S3Prefix: s3Prefix,
 					Meta: store.RunMeta{
-						ThreadID: threadID,
-						RunID:    runID,
-						Status:   "active",
-						S3Bucket: bucket,
-						S3Prefix: s3Prefix,
+						SessionID: sessionID,
+						RunID:     runID,
+						Status:    "active",
+						S3Bucket:  bucket,
+						S3Prefix:  s3Prefix,
 					},
 				},
 			}
@@ -220,8 +220,8 @@ func fetchRemoteMeta(ctx context.Context, client *s3.Client, bucket, key string)
 }
 
 func mergeRemoteMeta(r *RemoteRun, m store.RunMeta) {
-	if m.ThreadID == "" {
-		m.ThreadID = r.Meta.ThreadID
+	if m.SessionID == "" {
+		m.SessionID = r.Meta.SessionID
 	}
 	if m.RunID == "" {
 		m.RunID = r.Meta.RunID

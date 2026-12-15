@@ -16,7 +16,7 @@ import (
 	"github.com/DeNeutoy/drifting/internal/syncer"
 )
 
-// resolveRunDB resolves a run ID, <thread>/<run>, local .db/directory path, or s3://... URI
+// resolveRunDB resolves a run ID, <session>/<run>, local .db/directory path, or s3://... URI
 // to a readable local SQLite path, along with a display label and cleanup function.
 func resolveRunDB(ctx context.Context, sessionsDir, target, region, endpoint string) (localPath, displayPath string, cleanup func(), err error) {
 	cleanup = func() {}
@@ -48,7 +48,7 @@ func resolveRunDB(ctx context.Context, sessionsDir, target, region, endpoint str
 func runShow(args []string) error {
 	fs := flag.NewFlagSet("show", flag.ExitOnError)
 	dir := fs.String("dir", store.DefaultSessionsDir(), "sessions directory")
-	threadFilter := fs.String("thread", "", "select latest run in this thread when no target is given")
+	sessionFilter := fs.String("session", "", "select latest run in this session when no target is given")
 	region := fs.String("region", "", "AWS region for s3:// URIs (default from config)")
 	endpoint := fs.String("endpoint", "", "custom S3 endpoint URL for s3:// URIs (R2/MinIO)")
 	only := fs.String("only", "all", "sections to show: all | spans | logs")
@@ -68,23 +68,23 @@ func runShow(args []string) error {
 		if err != nil {
 			return err
 		}
-	} else if *threadFilter != "" {
+	} else if *sessionFilter != "" {
 		summaries, err := store.DiscoverRuns(*dir)
 		if err != nil {
 			return err
 		}
 		for _, s := range summaries {
-			if s.Meta.ThreadID == *threadFilter {
+			if s.Meta.SessionID == *sessionFilter {
 				dbPath = s.DBPath
 				displayPath = s.DBPath
 				break
 			}
 		}
 		if dbPath == "" {
-			return fmt.Errorf("no runs found for thread %q in %s", *threadFilter, *dir)
+			return fmt.Errorf("no runs found for session %q in %s", *sessionFilter, *dir)
 		}
 	} else {
-		return fmt.Errorf("usage: drifting show <run_id|thread/run|path|s3://...> (or --thread <id>)")
+		return fmt.Errorf("usage: drifting show <run_id|session/run|path|s3://...> (or --session <id>)")
 	}
 	defer cleanup()
 
@@ -132,7 +132,7 @@ func renderRunShow(w io.Writer, db *store.DB, displayPath, only string) error {
 	}
 
 	// Header summary
-	fmt.Fprintf(w, "Run:      %s/%s\n", meta.ThreadID, meta.RunID)
+	fmt.Fprintf(w, "Run:      %s/%s\n", meta.SessionID, meta.RunID)
 	statusLine := meta.Status
 	if meta.ExitCode != nil {
 		statusLine = fmt.Sprintf("%s (exit=%d)", statusLine, *meta.ExitCode)

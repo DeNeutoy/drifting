@@ -18,7 +18,7 @@ func TestExecuteCapturesStdoutStderrEnvAndExitCode(t *testing.T) {
 			"sh", "-c",
 			`echo "hello stdout"; echo "oops stderr" >&2; echo "OTLP=$OTEL_EXPORTER_OTLP_ENDPOINT"`,
 		},
-		ThreadID:    "wrap-test",
+		SessionID:   "wrap-test",
 		SessionsDir: sessionsDir,
 		ConfigPath:  filepath.Join(sessionsDir, "nonexistent.yaml"),
 		NoGit:       true,
@@ -82,7 +82,7 @@ func TestExecutePropagatesNonZeroExitAndFailedStatus(t *testing.T) {
 
 	res, err := Execute(Options{
 		Command:     []string{"sh", "-c", "exit 42"},
-		ThreadID:    "fail-test",
+		SessionID:   "fail-test",
 		SessionsDir: sessionsDir,
 		ConfigPath:  filepath.Join(sessionsDir, "nonexistent.yaml"),
 		NoGit:       true,

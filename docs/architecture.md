@@ -20,36 +20,36 @@ Producer (two modes)                        Viewer / Operator Terminal
 │          │                   │                           ▼
 │          ▼                   │            ┌──────────────────────────────┐
 │  trace.db (SQLite WAL) ──────┼───────────►│  S3 / R2 / GCS               │
-└──────────────────────────────┘  WAL + .db │  <prefix>/<thread>/<run>/    │
+└──────────────────────────────┘  WAL + .db │  <prefix>/<session>/<run>/   │
                                             │   ├─ live/trace.db (WAL)     │
                                             │   ├─ trace.db (finalized)    │
                                             │   └─ meta.json               │
                                             └──────────────────────────────┘
 ```
 
-## Thread / Run Session Model
+## Session / Run Model
 
-Rather than mutating a single SQLite file across days (which causes cross-machine conflicts and makes forking hard), Drifting separates **logical threads** from **physical execution runs**, using a browser-style inactivity window (`--session-timeout`, default `2m`):
+Rather than mutating a single SQLite file across days (which causes cross-machine conflicts and makes forking hard), Drifting separates **logical sessions** from **physical execution runs**, using a browser-style inactivity window (`--session-timeout`, default `2m`):
 
 | Level | Meaning | Storage path |
 |---|---|---|
-| **`thread_id`** | Logical conversation or task (resumable across days, forkable) | `<sessions>/<thread_id>/` |
-| **`run_id`** | Continuous activity window; immutable once finalized | `<sessions>/<thread_id>/<run_id>/trace.db` |
+| **`session_id`** | Logical conversation or task (resumable across days, forkable) | `<sessions>/<session_id>/` |
+| **`run_id`** | Continuous activity window; immutable once finalized | `<sessions>/<session_id>/<run_id>/trace.db` |
 | **`parent_run_id`** | Lineage pointer to the prior run (or explicit fork target) | Stored in `meta.json` & `session_info` |
 | **`trace_id` / `span_id`** | Standard OTel traces, spans, and correlated logs | Rows in `spans` & `logs` |
 
-**Thread routing priority on OTLP requests:**
-1. URL path `/t/{thread_id}/v1/{traces,logs}` (or `/s/{run_id}/v1/{traces,logs}` to pin a specific run)
-2. Header `X-Drifting-Thread` (or `X-Drifting-Run`)
-3. OTel resource/span/log attributes: `gen_ai.conversation.id`, `session.id`, `thread.id`
+**Session routing priority on OTLP requests:**
+1. URL path `/s/{session_id}/v1/{traces,logs}` (or `/r/{run_id}/v1/{traces,logs}` to pin a specific run)
+2. Header `X-Drifting-Session` (or `X-Drifting-Run`)
+3. OTel resource/span/log attributes: `session.id`, `gen_ai.conversation.id`
 4. Fallback: `service.name` (or `"default"`)
 
-When a thread goes idle for `session_timeout`, `driftingd` checkpoints and uploads an immutable `trace.db`. Returning later on the same `thread_id` automatically opens a fresh `run_id` linked via `parent_run_id`.
+When a session goes idle for `session_timeout`, `driftingd` checkpoints and uploads an immutable `trace.db`. Returning later on the same `session_id` automatically opens a fresh `run_id` linked via `parent_run_id`.
 
 ## Dual-Format S3 Lifecycle
 
-1. **While active:** Litestream replicates WAL frames to `s3://<bucket>/<prefix>/<thread_id>/<run_id>/live/trace.db` (~1s latency). `drifting tail --bucket ...` restores continuously via Litestream `Follow` mode.
-2. **On finish / timeout:** `driftingd` runs a final Litestream sync, closes the replica, checkpoints SQLite (`PRAGMA wal_checkpoint(TRUNCATE)`), and uploads plain `trace.db` + `meta.json` to `s3://<bucket>/<prefix>/<thread_id>/<run_id>/`. Finished runs are plain S3 objects readable by `sqlite3`, DuckDB (`<thread_id>/*/trace.db`), or `curl` without Litestream.
+1. **While active:** Litestream replicates WAL frames to `s3://<bucket>/<prefix>/<session_id>/<run_id>/live/trace.db` (~1s latency). `drifting tail --bucket ...` restores continuously via Litestream `Follow` mode.
+2. **On finish / timeout:** `driftingd` runs a final Litestream sync, closes the replica, checkpoints SQLite (`PRAGMA wal_checkpoint(TRUNCATE)`), and uploads plain `trace.db` + `meta.json` to `s3://<bucket>/<prefix>/<session_id>/<run_id>/`. Finished runs are plain S3 objects readable by `sqlite3`, DuckDB (`<session_id>/*/trace.db`), or `curl` without Litestream.
 
 ## Configuration (`~/.drifting/config.yaml`)
 

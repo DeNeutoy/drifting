@@ -11,9 +11,9 @@ Runs 4 realistic coding tasks across 2 models using only standard opentelemetry-
 (zero custom drifting SDK or socket calls). Works with both Drifting modes:
 
   1) Wrapped single run (`drifting run` — all 8 tasks in one trace.db + stdout/git/CPU):
-       ./bin/drifting run --thread eval-suite -- uv run examples/eval_suite.py
+       ./bin/drifting run --session eval-suite -- uv run examples/eval_suite.py
 
-  2) Pure OTLP daemon (`drifting daemon` — 8 separate trace.db runs grouped by eval-<task> thread):
+  2) Pure OTLP daemon (`drifting daemon` — 8 separate trace.db runs grouped by eval-<task> session):
        ./bin/drifting daemon --session-timeout 10s
        OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:4318 uv run examples/eval_suite.py
 
@@ -126,14 +126,14 @@ def run_single_eval(
     rng: random.Random,
     delay_scale: float,
 ) -> tuple[str, bool]:
-    thread_id = f"eval-{task.id}"
+    session_id = f"eval-{task.id}"
     ts = time.strftime("%Y%m%d-%H%M%S", time.gmtime())
     run_id = os.environ.get("DRIFTING_RUN_ID") or f"{ts}-{model.name}-{rng.randrange(0x1000, 0xFFFF):04x}"
 
     # Pure standard OTLP/HTTP paths — works with both `drifting daemon` (http://127.0.0.1:4318)
-    # and `drifting run` (http://127.0.0.1:<port>/s/<run_id>).
-    # In daemon mode, `gen_ai.conversation.id` routes to thread `eval-<task>` and `X-Drifting-Run`
-    # separates each (task, model) into its own trace.db. Under `drifting run`, the `/s/<run_id>`
+    # and `drifting run` (http://127.0.0.1:<port>/r/<run_id>).
+    # In daemon mode, `session.id` routes to session `eval-<task>` and `X-Drifting-Run`
+    # separates each (task, model) into its own trace.db. Under `drifting run`, the `/r/<run_id>`
     # route pins all tasks into the single wrapped run alongside stdout/stderr, git diffs, and RSS/CPU.
     headers = {} if os.environ.get("DRIFTING_RUN_ID") else {"X-Drifting-Run": run_id}
     traces_url = f"{base_endpoint.rstrip('/')}/v1/traces"
@@ -141,7 +141,7 @@ def run_single_eval(
 
     resource = Resource.create({
         "service.name": "eval-harness",
-        "gen_ai.conversation.id": thread_id,
+        "session.id": session_id,
         "eval.model": model.name,
         "eval.task": task.id,
         "eval.difficulty": task.difficulty,

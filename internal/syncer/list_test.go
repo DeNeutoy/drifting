@@ -35,7 +35,7 @@ func TestGroupRemoteObjects(t *testing.T) {
 	}
 
 	filtered, _ := groupRemoteObjects("my-bucket", "sessions", "fix-auth", objs)
-	if len(filtered) != 1 || filtered[0].Meta.ThreadID != "fix-auth" {
+	if len(filtered) != 1 || filtered[0].Meta.SessionID != "fix-auth" {
 		t.Fatalf("expected 1 filtered run for fix-auth, got %+v", filtered)
 	}
 }

@@ -41,7 +41,7 @@ func TestStopCheckpointsAndUploadsFinalDB(t *testing.T) {
 	if err := db.InsertLogs([]store.LogRecord{{TimestampNS: 100, Body: "hello"}}); err != nil {
 		t.Fatalf("insert log: %v", err)
 	}
-	if err := store.WriteMeta(sessDir, store.RunMeta{ThreadID: "t1", RunID: "sess-42", Status: "finished"}); err != nil {
+	if err := store.WriteMeta(sessDir, store.RunMeta{SessionID: "s1", RunID: "sess-42", Status: "finished"}); err != nil {
 		t.Fatalf("write meta: %v", err)
 	}
 	db.Close()

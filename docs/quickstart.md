@@ -10,17 +10,17 @@ No background daemon needed. `drifting run` spins up an ephemeral in-process OTL
 
 ```bash
 # Wrap any command or OTel-instrumented agent
-drifting run --thread fix-auth-bug -- uv run examples/agent_demo.py --thread fix-auth-bug
+drifting run --session fix-auth-bug -- uv run examples/agent_demo.py --session fix-auth-bug
 ```
 
 Inspect the recorded run directly in your terminal:
 
 ```bash
 # Show run metadata, span tree, chronological logs, process stats, and artifacts
-drifting show --thread fix-auth-bug
+drifting show --session fix-auth-bug
 
 # Print the captured ending git diff
-drifting show --thread fix-auth-bug --artifact git.diff.end
+drifting show --session fix-auth-bug --artifact git.diff.end
 
 # List recorded runs (with status, duration, lineage, size, and remote bucket)
 drifting ls
@@ -41,17 +41,17 @@ drifting export <run_id> -o trace.json
 
 ## Mode 2: Always-on daemon (`drifting daemon`)
 
-For long-lived apps, multiple services, or live-tailing across threads, run the pure-OTLP daemon on `:4318`:
+For long-lived apps, multiple services, or live-tailing across sessions, run the pure-OTLP daemon on `:4318`:
 
 ```bash
 # Terminal 1 — start the OTLP + Litestream daemon
 drifting daemon --session-timeout 15s
 
 # Terminal 2 — live-tail spans and logs as they arrive
-drifting tail --thread fix-auth-bug
+drifting tail --session fix-auth-bug
 
 # Terminal 3 — point any standard OTel app at :4318
-OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:4318 uv run examples/agent_demo.py --thread fix-auth-bug
+OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:4318 uv run examples/agent_demo.py --session fix-auth-bug
 ```
 
 ---
@@ -91,5 +91,5 @@ Then list or tail runs from another machine:
 ```bash
 drifting ls s3://my-drifting-bucket/sessions/
 drifting tail --bucket my-drifting-bucket --prefix sessions
-drifting tail --bucket my-drifting-bucket --prefix sessions --thread fix-auth-bug
+drifting tail --bucket my-drifting-bucket --prefix sessions --session fix-auth-bug
 ```

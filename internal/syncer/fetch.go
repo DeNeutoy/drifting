@@ -89,7 +89,7 @@ func ResolveS3Targets(key string) (finalKey, liveKey string) {
 	if strings.HasSuffix(clean, ".db") {
 		return clean, ""
 	}
-	// Treat as a run prefix directory (e.g. sessions/<thread>/<run>).
+	// Treat as a run prefix directory (e.g. sessions/<session>/<run>).
 	return path.Join(clean, "trace.db"), path.Join(clean, "live", "trace.db")
 }
 
