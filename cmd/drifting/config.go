@@ -12,13 +12,13 @@ import (
 	"github.com/DeNeutoy/drifting/internal/config"
 )
 
-func runConfig(args []string) error {
-	// Support `drifting config show` as a friendly shorthand for `--show`.
+func runConfigure(args []string) error {
+	// Support `drifting configure show` as a friendly shorthand for `--show`.
 	if len(args) > 0 && args[0] == "show" {
 		args = append([]string{"--show"}, args[1:]...)
 	}
 
-	fs := flag.NewFlagSet("config", flag.ExitOnError)
+	fs := flag.NewFlagSet("configure", flag.ExitOnError)
 	cfgPath := fs.String("path", config.DefaultConfigPath(), "path to config.yaml")
 	show := fs.Bool("show", false, "print current effective configuration and exit")
 	localOnly := fs.Bool("local", false, "configure local-only mode (clears S3 bucket)")

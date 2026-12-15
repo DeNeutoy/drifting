@@ -74,7 +74,7 @@ func FormatYAML(cfg *Config) string {
 			b.WriteString("  endpoint: " + cfg.Endpoint + "\n")
 		}
 	} else {
-		b.WriteString("# Local-only mode (run `drifting config` to add an S3 bucket)\n")
+		b.WriteString("# Local-only mode (run `drifting configure` to add an S3 bucket)\n")
 	}
 
 	if cfg.OTLPAddr != "" {

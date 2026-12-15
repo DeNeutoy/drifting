@@ -53,8 +53,8 @@ func main() {
 		err = runShow(args)
 	case "export":
 		err = runExport(args)
-	case "config":
-		err = runConfig(args)
+	case "configure":
+		err = runConfigure(args)
 	case "ping":
 		err = runPing(args)
 	case "version", "-v", "--version":
@@ -79,14 +79,14 @@ func printUsage() {
 	fmt.Fprintln(os.Stderr, `drifting — local-first, S3-streamed OTLP trace & log flight recorder
 
 Usage:
-  drifting run     [--thread ID] [--parent RUN_ID] [--prefix PFX] [--no-git] [--quiet] -- <cmd...>
-  drifting daemon  [--otlp-addr 127.0.0.1:4318] [--session-timeout 2m] [--config PATH]
-  drifting tail    [--dir DIR] [--bucket BKT --prefix PFX] [--thread ID] [--run ID] [--only all|spans|logs]
-  drifting ls      [--dir DIR] [--thread ID]
-  drifting show    <run_id|thread/run|path|s3://...> | --thread ID [--only all|spans|logs] [--artifact KEY]
-  drifting export  <run_id|thread/run|path|s3://...> [--format perfetto] [-o trace.json]
-  drifting config  [--show] [--bucket BKT --region REG] [--local]
-  drifting ping    [--socket PATH]
+  drifting run        [--thread ID] [--parent RUN_ID] [--prefix PFX] [--no-git] [--quiet] -- <cmd...>
+  drifting daemon     [--otlp-addr 127.0.0.1:4318] [--session-timeout 2m] [--config PATH]
+  drifting tail       [--dir DIR] [--bucket BKT --prefix PFX] [--thread ID] [--run ID] [--only all|spans|logs]
+  drifting ls         [--dir DIR] [--thread ID]
+  drifting show       <run_id|thread/run|path|s3://...> | --thread ID [--only all|spans|logs] [--artifact KEY]
+  drifting export     <run_id|thread/run|path|s3://...> [--format perfetto] [-o trace.json]
+  drifting configure  [--show] [--bucket BKT --region REG] [--local]
+  drifting ping       [--socket PATH]
   drifting version`)
 }
 
