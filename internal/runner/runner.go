@@ -279,6 +279,7 @@ func Execute(opts Options) (*Result, error) {
 		"DRIFTING_SESSION_ID":                meta.SessionID,
 		"DRIFTING_RUN_ID":                    meta.RunID,
 		"DRIFTING_CONTEXT":                   FormatContext(meta.SessionID, meta.RunID, meta.Depth),
+		"DRIFTING_SESSIONS_DIR":              opts.SessionsDir,
 	})
 
 	stdoutPipe, err := cmd.StdoutPipe()

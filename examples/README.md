@@ -72,3 +72,28 @@ uv run examples/query_duckdb.py --sql "
   ORDER BY 1
 "
 ```
+
+---
+
+## 3. Parallel Sub-Agents (`subagents_demo.py`)
+
+Demonstrates an orchestrator spawning 3 parallel child sub-agents (`explore-auth`, `check-migrations`, `write-tests`), each wrapped in its own nested `drifting run` so every parallel worker gets an isolated `trace.db` (zero SQLite contention or Litestream split-brain) while automatically linking to the parent via `DRIFTING_CONTEXT` and W3C `TRACEPARENT`:
+
+```bash
+# Run the orchestrator + 3 parallel nested sub-agents
+./bin/drifting run --session refactor-auth -- uv run examples/subagents_demo.py
+
+# List the parent run and all 3 child runs in the session
+./bin/drifting ls --session refactor-auth
+
+# Inspect the parent run (shows a `Sub-agents (3):` summary) or a single child run
+./bin/drifting show --session refactor-auth
+./bin/drifting show <child_run_id>
+
+# Query across the parent + all parallel sub-agents together with DuckDB
+uv run examples/query_duckdb.py --session refactor-auth --sql "
+  SELECT run_id, parent_run_id, relation, depth, status
+  FROM all_runs
+  ORDER BY start_time_ns
+"
+```

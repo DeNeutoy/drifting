@@ -123,6 +123,8 @@ def register_views(con: duckdb.DuckDBPyConnection, dbs: list[tuple[str, str, Pat
             session_id,
             run_id,
             MAX(CASE WHEN key = 'parent_run_id' THEN value END) AS parent_run_id,
+            MAX(CASE WHEN key = 'relation'      THEN value END) AS relation,
+            COALESCE(CAST(MAX(CASE WHEN key = 'depth' THEN value END) AS INTEGER), 0) AS depth,
             MAX(CASE WHEN key = 'status'        THEN value END) AS status,
             MAX(CASE WHEN key = 'service_name'  THEN value END) AS service_name,
             CAST(MAX(CASE WHEN key = 'start_time_ns' THEN value END) AS BIGINT) AS start_time_ns,

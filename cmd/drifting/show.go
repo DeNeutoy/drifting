@@ -74,12 +74,23 @@ func runShow(args []string) error {
 		if err != nil {
 			return err
 		}
+		var fallbackPath string
 		for _, s := range summaries {
-			if s.Meta.SessionID == *sessionFilter {
+			if s.Meta.SessionID != *sessionFilter {
+				continue
+			}
+			if fallbackPath == "" {
+				fallbackPath = s.DBPath
+			}
+			if s.Meta.Relation != "subagent" {
 				dbPath = s.DBPath
 				displayPath = s.DBPath
 				break
 			}
+		}
+		if dbPath == "" && fallbackPath != "" {
+			dbPath = fallbackPath
+			displayPath = fallbackPath
 		}
 		if dbPath == "" {
 			return fmt.Errorf("no runs found for session %q in %s", *sessionFilter, *dir)
@@ -270,11 +281,14 @@ func renderRunShow(w io.Writer, db *store.DB, displayPath, only string) error {
 				if ch.Meta.StartTimeNS > 0 && ch.Meta.EndTimeNS >= ch.Meta.StartTimeNS {
 					dur = time.Duration(ch.Meta.EndTimeNS - ch.Meta.StartTimeNS).Round(time.Millisecond).String()
 				}
-				cmdStr := strings.Join(ch.Meta.Command, " ")
-				if len(cmdStr) > 50 {
-					cmdStr = cmdStr[:47] + "..."
+				label := ch.Meta.Name
+				if label == "" {
+					label = strings.Join(ch.Meta.Command, " ")
 				}
-				fmt.Fprintf(w, "  %-24s  %-10s  %8s  spans=%-3d  %s\n", ch.Meta.RunID, st, dur, ch.SpanCount, cmdStr)
+				if len(label) > 50 {
+					label = label[:47] + "..."
+				}
+				fmt.Fprintf(w, "  %-24s  %-10s  %8s  spans=%-3d  %s\n", ch.Meta.RunID, st, dur, ch.SpanCount, label)
 			}
 		}
 	}

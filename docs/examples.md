@@ -72,3 +72,30 @@ Runs 4 coding tasks across 2 models (`claude-sonnet` vs `gpt-4o-mini`) using pur
     # Or query finalized trace.db files directly from S3:
     uv run examples/query_duckdb.py --s3 s3://my-drifting-bucket/sessions
     ```
+
+---
+
+## 3. Parallel Sub-Agents (`subagents_demo.py`)
+
+Runs an orchestrator agent that spawns 3 parallel child sub-agents (`explore-auth`, `check-migrations`, `write-tests`), each wrapped in its own nested `drifting run`. Each worker writes to its own isolated `trace.db` (no SQLite lock contention or Litestream conflicts) while automatically inheriting `DRIFTING_CONTEXT` (`relation=subagent`, `depth=1`) and capturing W3C `TRACEPARENT` (`parent_trace_id` / `parent_span_id`).
+
+```bash
+# Run the orchestrator + 3 parallel sub-agents
+drifting run --session refactor-auth -- uv run examples/subagents_demo.py
+
+# See all 4 runs linked under the same session
+drifting ls --session refactor-auth
+
+# Inspect the parent run (includes a Sub-agents summary) or any child run
+drifting show --session refactor-auth
+drifting show <child_run_id>
+
+# Query across parent + all sub-agents together in DuckDB
+uv run examples/query_duckdb.py --session refactor-auth --sql "
+  SELECT r.run_id, r.parent_run_id, r.relation, r.depth, COUNT(s.span_id) AS spans
+  FROM all_runs r
+  LEFT JOIN all_spans s USING (session_id, run_id)
+  GROUP BY 1, 2, 3, 4
+  ORDER BY MIN(r.start_time_ns)
+"
+```
