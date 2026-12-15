@@ -1,5 +1,8 @@
 # Build artifacts
 bin/
+dist/
+site/
+.cache/
 serve/static/assets/
 serve/static/index.html
 serve/drifting-serve

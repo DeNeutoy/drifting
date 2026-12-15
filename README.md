@@ -219,6 +219,7 @@ git push origin v0.1.0
 
 ## Further Reading
 
+- [Documentation Site](https://deneutoy.github.io/drifting/) — full Zensical docs (`make docs-serve` to preview locally)
 - [Examples](examples/README.md) — single-agent demo, multi-task eval suite (`eval_suite.py`), and cross-session DuckDB analytics from local disk or S3 (`query_duckdb.py`)
 - [Architecture](docs/architecture.md) — system diagram, S3 lifecycle, and configuration details
 - [Plan & Roadmap](docs/plan.md) — design overview and future roadmap
