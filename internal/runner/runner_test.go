@@ -136,3 +136,127 @@ func TestParseGitStatusV2(t *testing.T) {
 		t.Fatalf("unexpected unborn parse: %+v", unborn)
 	}
 }
+
+func TestParseContextAndTraceparent(t *testing.T) {
+	raw := FormatContext("fix-auth", "20261215-073000-abcd1234", 1)
+	ctx, ok := ParseContext(raw)
+	if !ok || ctx.SessionID != "fix-auth" || ctx.RunID != "20261215-073000-abcd1234" || ctx.Depth != 1 {
+		t.Fatalf("ParseContext(%q) = %+v, %v", raw, ctx, ok)
+	}
+	if _, ok := ParseContext("session=only"); ok {
+		t.Fatalf("expected incomplete context to fail parse")
+	}
+
+	tid, sid, ok := ParseTraceparent("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01")
+	if !ok || tid != "4bf92f3577b34da6a3ce929d0e0e4736" || sid != "00f067aa0ba902b7" {
+		t.Fatalf("ParseTraceparent failed: tid=%q sid=%q ok=%v", tid, sid, ok)
+	}
+}
+
+func TestAutoNestingViaDriftingContext(t *testing.T) {
+	sessionsDir := t.TempDir()
+	cfgPath := filepath.Join(sessionsDir, "nonexistent.yaml")
+
+	// Clear any ambient DRIFTING_* env vars for a clean test baseline.
+	t.Setenv("DRIFTING_CONTEXT", "")
+	t.Setenv("DRIFTING_SESSION_ID", "")
+	t.Setenv("TRACEPARENT", "")
+
+	// 1) Run a top-level root run and verify it injects DRIFTING_CONTEXT with depth=0.
+	var out1, err1 bytes.Buffer
+	rootRes, err := Execute(Options{
+		Command:     []string{"sh", "-c", `echo "CTX=$DRIFTING_CONTEXT"`},
+		SessionID:   "nested-sess",
+		SessionsDir: sessionsDir,
+		ConfigPath:  cfgPath,
+		NoGit:       true,
+		Stdout:      &out1,
+		Stderr:      &err1,
+	})
+	if err != nil {
+		t.Fatalf("root Execute: %v", err)
+	}
+	wantRootCtx := FormatContext("nested-sess", rootRes.RunID, 0)
+	if !strings.Contains(out1.String(), "CTX="+wantRootCtx) {
+		t.Fatalf("expected injected %s, got %q", wantRootCtx, out1.String())
+	}
+
+	// 2) Simulate a nested sub-agent inheriting DRIFTING_CONTEXT + TRACEPARENT.
+	t.Setenv("DRIFTING_CONTEXT", wantRootCtx)
+	t.Setenv("TRACEPARENT", "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01")
+	var out2, err2 bytes.Buffer
+	subRes, err := Execute(Options{
+		Command:     []string{"sh", "-c", `echo "SUBCTX=$DRIFTING_CONTEXT"`},
+		SessionsDir: sessionsDir,
+		ConfigPath:  cfgPath,
+		NoGit:       true,
+		Stdout:      &out2,
+		Stderr:      &err2,
+	})
+	if err != nil {
+		t.Fatalf("subagent Execute: %v", err)
+	}
+	if subRes.SessionID != "nested-sess" || subRes.ParentRunID != rootRes.RunID || subRes.Relation != "subagent" || subRes.Depth != 1 {
+		t.Fatalf("unexpected subagent result: %+v", subRes)
+	}
+	wantSubCtx := FormatContext("nested-sess", subRes.RunID, 1)
+	if !strings.Contains(out2.String(), "SUBCTX="+wantSubCtx) {
+		t.Fatalf("expected child depth=1 context %s, got %q", wantSubCtx, out2.String())
+	}
+
+	subDB, err := store.OpenRead(subRes.DBPath)
+	if err != nil {
+		t.Fatalf("OpenRead subagent: %v", err)
+	}
+	subMeta, err := subDB.ReadRunInfo()
+	subDB.Close()
+	if err != nil {
+		t.Fatalf("ReadRunInfo subagent: %v", err)
+	}
+	if subMeta.ParentTraceID != "4bf92f3577b34da6a3ce929d0e0e4736" || subMeta.ParentSpanID != "00f067aa0ba902b7" {
+		t.Fatalf("expected TRACEPARENT recorded on subagent, got %+v", subMeta)
+	}
+
+	// 3) Standalone flag opts out of DRIFTING_CONTEXT inheritance.
+	var out3, err3 bytes.Buffer
+	soloRes, err := Execute(Options{
+		Command:     []string{"sh", "-c", "true"},
+		SessionID:   "nested-sess",
+		Standalone:  true,
+		SessionsDir: sessionsDir,
+		ConfigPath:  cfgPath,
+		NoGit:       true,
+		Stdout:      &out3,
+		Stderr:      &err3,
+	})
+	if err != nil {
+		t.Fatalf("standalone Execute: %v", err)
+	}
+	if soloRes.ParentRunID != "" || soloRes.Relation != "" || soloRes.Depth != 0 {
+		t.Fatalf("expected standalone run to have no parent/relation, got %+v", soloRes)
+	}
+
+	// 4) Manual DRIFTING_SESSION_ID (without DRIFTING_CONTEXT) creates a sequential continuation
+	// linked to the latest non-subagent run (soloRes, NOT subRes).
+	t.Setenv("DRIFTING_CONTEXT", "")
+	t.Setenv("TRACEPARENT", "")
+	t.Setenv("DRIFTING_SESSION_ID", "nested-sess")
+	var out4, err4 bytes.Buffer
+	contRes, err := Execute(Options{
+		Command:     []string{"sh", "-c", "true"},
+		SessionsDir: sessionsDir,
+		ConfigPath:  cfgPath,
+		NoGit:       true,
+		Stdout:      &out4,
+		Stderr:      &err4,
+	})
+	if err != nil {
+		t.Fatalf("continuation Execute: %v", err)
+	}
+	if contRes.SessionID != "nested-sess" || contRes.Relation != "continuation" || contRes.Depth != 0 {
+		t.Fatalf("expected manual DRIFTING_SESSION_ID to produce continuation depth=0, got %+v", contRes)
+	}
+	if contRes.ParentRunID == subRes.RunID {
+		t.Fatalf("continuation should skip subagent run %s, got parent=%s", subRes.RunID, contRes.ParentRunID)
+	}
+}

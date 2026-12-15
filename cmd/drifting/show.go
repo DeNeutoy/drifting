@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 	"time"
@@ -146,7 +147,25 @@ func renderRunShow(w io.Writer, db *store.DB, displayPath, only string) error {
 		fmt.Fprintf(w, "Started:  %s\n", time.Unix(0, meta.StartTimeNS).Format("2006-01-02 15:04:05 MST"))
 	}
 	if meta.ParentRunID != "" {
-		fmt.Fprintf(w, "Parent:   %s\n", meta.ParentRunID)
+		parentInfo := meta.ParentRunID
+		var details []string
+		if meta.Relation != "" {
+			details = append(details, meta.Relation)
+		}
+		if meta.Depth > 0 {
+			details = append(details, fmt.Sprintf("depth=%d", meta.Depth))
+		}
+		if meta.ParentSpanID != "" {
+			sid := meta.ParentSpanID
+			if len(sid) > 8 {
+				sid = sid[:8]
+			}
+			details = append(details, "span="+sid)
+		}
+		if len(details) > 0 {
+			parentInfo += " (" + strings.Join(details, ", ") + ")"
+		}
+		fmt.Fprintf(w, "Parent:   %s\n", parentInfo)
 	}
 	if len(meta.Command) > 0 {
 		fmt.Fprintf(w, "Command:  %s\n", strings.Join(meta.Command, " "))
@@ -234,6 +253,28 @@ func renderRunShow(w io.Writer, db *store.DB, displayPath, only string) error {
 				} else {
 					fmt.Fprintf(w, "  %s  %-5s%s  %s\n", ts, tag, spanTag, rec.Body)
 				}
+			}
+		}
+	}
+
+	if !strings.HasPrefix(displayPath, "s3://") && only == "all" {
+		sessionDir := filepath.Dir(filepath.Dir(displayPath))
+		if children := store.ChildRuns(sessionDir, meta.RunID); len(children) > 0 {
+			fmt.Fprintf(w, "\nSub-agents (%d):\n", len(children))
+			for _, ch := range children {
+				st := ch.Meta.Status
+				if st == "failed" && ch.Meta.ExitCode != nil {
+					st = fmt.Sprintf("failed(%d)", *ch.Meta.ExitCode)
+				}
+				dur := "-"
+				if ch.Meta.StartTimeNS > 0 && ch.Meta.EndTimeNS >= ch.Meta.StartTimeNS {
+					dur = time.Duration(ch.Meta.EndTimeNS - ch.Meta.StartTimeNS).Round(time.Millisecond).String()
+				}
+				cmdStr := strings.Join(ch.Meta.Command, " ")
+				if len(cmdStr) > 50 {
+					cmdStr = cmdStr[:47] + "..."
+				}
+				fmt.Fprintf(w, "  %-24s  %-10s  %8s  spans=%-3d  %s\n", ch.Meta.RunID, st, dur, ch.SpanCount, cmdStr)
 			}
 		}
 	}

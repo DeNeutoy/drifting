@@ -17,7 +17,7 @@ Coding agents and interactive workflows rarely map to a single process exit—yo
 3. OTel resource, span, or log attribute: `session.id` or `gen_ai.conversation.id`
 4. Fallback: `service.name` (or `default`)
 
-In daemon mode, traffic arriving within `--session-timeout` (default `2m`) appends to the active run; once idle past the window, the run finalizes and subsequent traffic opens a new `run_id` linked via `parent_run_id`. In `drifting run`, the run starts and finalizes cleanly with the child process.
+In daemon mode, traffic arriving within `--session-timeout` (default `2m`) appends to the active run; once idle past the window, the run finalizes and subsequent traffic opens a new `run_id` linked via `parent_run_id` (`relation=continuation`). In `drifting run`, each run gets its own isolated `trace.db` (guarded by an exclusive `.lock` `flock`) and injects `DRIFTING_CONTEXT=session=<id>,run=<id>,depth=<n>` so nested or parallel sub-agent `drifting run` processes automatically link as `relation=subagent` (capturing W3C `TRACEPARENT` when present) without ever colliding on SQLite or Litestream. Top-level continuations skip `subagent` runs when resolving `parent_run_id`.
 
 ---
 

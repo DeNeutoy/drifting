@@ -25,9 +25,10 @@ drifting run [flags] -- <command...>
 
 | Flag | Default | Description |
 |---|---|---|
-| `--session ID` | Command basename | Logical session / conversation ID |
+| `--session ID` | Inherited or command basename | Logical session / conversation ID |
 | `--id RUN_ID` | Auto-generated | Explicit run ID |
-| `--parent RUN_ID` | Latest run in session | Explicit parent run ID for forking |
+| `--parent RUN_ID` | Auto-linked | Explicit parent run ID (`none` to disable auto-linking) |
+| `--standalone` | `false` | Opt out of `DRIFTING_CONTEXT` inheritance and parent auto-linking |
 | `--name NAME` | `""` | Optional display name |
 | `--prefix PFX` | From config (`sessions`) | Override S3 key prefix |
 | `--dir DIR` | `~/.drifting/sessions` | Local sessions directory |
@@ -43,6 +44,7 @@ drifting run [flags] -- <command...>
 - `OTEL_EXPORTER_OTLP_LOGS_ENDPOINT` (`.../v1/logs`)
 - `OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf`
 - `DRIFTING_SESSION_ID`, `DRIFTING_RUN_ID`
+- `DRIFTING_CONTEXT` (`session=<session_id>,run=<run_id>,depth=<n>`) — inherited automatically by nested `drifting run` sub-agents (and forwardable to remote containers) to link `parent_run_id` with `relation=subagent` without sharing a SQLite file
 
 ---
 

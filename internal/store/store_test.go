@@ -141,3 +141,79 @@ func TestStoreLifecycleAndExport(t *testing.T) {
 		t.Fatalf("expected Perfetto instant event for agent.plan, got %+v", parsed.TraceEvents)
 	}
 }
+
+func TestRunLockPreventsConcurrentOpen(t *testing.T) {
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "sess", "run-locked", "trace.db")
+
+	db1, err := Open(dbPath)
+	if err != nil {
+		t.Fatalf("first Open failed: %v", err)
+	}
+
+	// Second writer Open on the same run must fail fast.
+	if db2, err := Open(dbPath); err == nil {
+		db2.Close()
+		db1.Close()
+		t.Fatalf("expected second concurrent Open to fail with lock error")
+	}
+
+	// Read-only OpenRead must still succeed concurrently.
+	ro, err := OpenRead(dbPath)
+	if err != nil {
+		db1.Close()
+		t.Fatalf("OpenRead while locked failed: %v", err)
+	}
+	ro.Close()
+
+	// Closing db1 releases the flock so another Open succeeds.
+	if err := db1.Close(); err != nil {
+		t.Fatalf("db1.Close: %v", err)
+	}
+	db3, err := Open(dbPath)
+	if err != nil {
+		t.Fatalf("Open after Close failed: %v", err)
+	}
+	db3.Close()
+}
+
+func TestLatestRunInSessionSkipsSubagents(t *testing.T) {
+	dir := t.TempDir()
+	createRun := func(runID, parentID, relation string, startNS int64) {
+		t.Helper()
+		p := filepath.Join(dir, "agent-sess", runID, "trace.db")
+		db, err := Open(p)
+		if err != nil {
+			t.Fatalf("Open %s: %v", runID, err)
+		}
+		meta := RunMeta{
+			SessionID:   "agent-sess",
+			RunID:       runID,
+			ParentRunID: parentID,
+			Relation:    relation,
+			Status:      "finished",
+			StartTimeNS: startNS,
+		}
+		if err := db.SetRunInfo(meta); err != nil {
+			t.Fatalf("SetRunInfo: %v", err)
+		}
+		if err := WriteMeta(filepath.Dir(p), meta); err != nil {
+			t.Fatalf("WriteMeta: %v", err)
+		}
+		db.Close()
+	}
+
+	createRun("20261215-010000-root1", "", "", 1000)
+	createRun("20261215-010001-sub01", "20261215-010000-root1", "subagent", 2000)
+	createRun("20261215-010002-sub02", "20261215-010000-root1", "subagent", 3000)
+
+	got := LatestRunInSession(dir, "agent-sess")
+	if got != "20261215-010000-root1" {
+		t.Fatalf("expected LatestRunInSession to skip subagents and return root1, got %q", got)
+	}
+
+	children := ChildRuns(filepath.Join(dir, "agent-sess"), "20261215-010000-root1")
+	if len(children) != 2 || children[0].Meta.RunID != "20261215-010001-sub01" || children[1].Meta.RunID != "20261215-010002-sub02" {
+		t.Fatalf("unexpected ChildRuns: %+v", children)
+	}
+}

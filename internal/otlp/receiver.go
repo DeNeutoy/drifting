@@ -84,24 +84,41 @@ func NewReceiver(opts Options) *Receiver {
 	}
 }
 
-// StartRun explicitly starts a new run inside sessionID (or "default"), optionally forking from parentRunID.
-func (r *Receiver) StartRun(sessionID, runID, parentRunID, name, s3Prefix string) (store.RunMeta, string, error) {
-	sessionID = store.SanitizeID(sessionID)
-	if runID == "" {
-		runID = store.NewRunID()
+// StartRunOptions configures opening a new run via Receiver.StartRun.
+type StartRunOptions struct {
+	SessionID     string
+	RunID         string
+	ParentRunID   string
+	NoAutoParent  bool
+	Relation      string // "" | "continuation" | "subagent"
+	Depth         int
+	ParentTraceID string
+	ParentSpanID  string
+	Name          string
+	ServiceName   string
+	S3Prefix      string
+}
+
+// StartRun explicitly starts a new run inside opts.SessionID (or "default"), optionally linking to a parent run.
+func (r *Receiver) StartRun(opts StartRunOptions) (store.RunMeta, string, error) {
+	opts.SessionID = store.SanitizeID(opts.SessionID)
+	if opts.RunID == "" {
+		opts.RunID = store.NewRunID()
 	} else {
-		runID = store.SanitizeID(runID)
+		opts.RunID = store.SanitizeID(opts.RunID)
 	}
 
 	r.mu.Lock()
-	// If another run is currently active on this session, finalize it first.
+	// If another root run is currently active on this session (and this isn't a parallel subagent), finalize it first.
 	var prevToFinish *activeRun
-	if existing, ok := r.bySession[sessionID]; ok && existing.runID != runID {
-		prevToFinish = existing
-		delete(r.bySession, sessionID)
-		delete(r.byRun, existing.runID)
-		if parentRunID == "" {
-			parentRunID = existing.runID
+	if opts.Relation != "subagent" {
+		if existing, ok := r.bySession[opts.SessionID]; ok && existing.runID != opts.RunID {
+			prevToFinish = existing
+			delete(r.bySession, opts.SessionID)
+			delete(r.byRun, existing.runID)
+			if !opts.NoAutoParent && opts.ParentRunID == "" {
+				opts.ParentRunID = existing.runID
+			}
 		}
 	}
 	r.mu.Unlock()
@@ -113,14 +130,17 @@ func (r *Receiver) StartRun(sessionID, runID, parentRunID, name, s3Prefix string
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
-	if existing, ok := r.byRun[runID]; ok {
+	if existing, ok := r.byRun[opts.RunID]; ok {
 		return existing.meta, existing.db.Path(), nil
 	}
-	if parentRunID == "" {
-		parentRunID = store.LatestRunInSession(r.sessionsDir, sessionID)
+	if !opts.NoAutoParent && opts.ParentRunID == "" {
+		opts.ParentRunID = store.LatestRunInSession(r.sessionsDir, opts.SessionID)
+	}
+	if opts.ParentRunID != "" && opts.Relation == "" {
+		opts.Relation = "continuation"
 	}
 
-	run, err := r.openNewRunLocked(sessionID, runID, parentRunID, name, "", s3Prefix)
+	run, err := r.openNewRunLocked(opts)
 	if err != nil {
 		return store.RunMeta{}, "", err
 	}
@@ -306,13 +326,14 @@ func (r *Receiver) Handler() http.Handler {
 			hintRun = strings.TrimSpace(req.Header.Get("X-Drifting-Run"))
 		}
 		parentHint := strings.TrimSpace(req.Header.Get("X-Drifting-Parent-Run"))
+		relationHint := strings.TrimSpace(req.Header.Get("X-Drifting-Relation"))
 		prefixOverride := strings.TrimSpace(req.Header.Get("X-Drifting-Prefix"))
 
 		switch signal {
 		case "traces":
-			r.handleTraces(w, req, hintSession, hintRun, parentHint, prefixOverride)
+			r.handleTraces(w, req, hintSession, hintRun, parentHint, relationHint, prefixOverride)
 		case "logs":
-			r.handleLogs(w, req, hintSession, hintRun, parentHint, prefixOverride)
+			r.handleLogs(w, req, hintSession, hintRun, parentHint, relationHint, prefixOverride)
 		default:
 			http.NotFound(w, req)
 		}
@@ -343,7 +364,7 @@ func parseOTLPPath(p string) (kind, id, signal string, ok bool) {
 	return "", "", "", false
 }
 
-func (r *Receiver) handleTraces(w http.ResponseWriter, req *http.Request, hintSession, hintRun, parentHint, prefixOverride string) {
+func (r *Receiver) handleTraces(w http.ResponseWriter, req *http.Request, hintSession, hintRun, parentHint, relationHint, prefixOverride string) {
 	body, err := readBody(req)
 	if err != nil {
 		http.Error(w, fmt.Sprintf("read body: %v", err), http.StatusBadRequest)
@@ -367,7 +388,7 @@ func (r *Receiver) handleTraces(w http.ResponseWriter, req *http.Request, hintSe
 	spans, svcName, attrSession := extractSpans(&payload)
 	if len(spans) > 0 {
 		sessionID := firstNonEmpty(hintSession, attrSession, svcName, "default")
-		run, err := r.resolveRun(sessionID, hintRun, parentHint, svcName, prefixOverride)
+		run, err := r.resolveRun(sessionID, hintRun, parentHint, relationHint, svcName, prefixOverride)
 		if err != nil {
 			http.Error(w, fmt.Sprintf("resolve run: %v", err), http.StatusInternalServerError)
 			return
@@ -382,7 +403,7 @@ func (r *Receiver) handleTraces(w http.ResponseWriter, req *http.Request, hintSe
 	writeOTLPResponse(w, isJSON, &collectortracepb.ExportTraceServiceResponse{})
 }
 
-func (r *Receiver) handleLogs(w http.ResponseWriter, req *http.Request, hintSession, hintRun, parentHint, prefixOverride string) {
+func (r *Receiver) handleLogs(w http.ResponseWriter, req *http.Request, hintSession, hintRun, parentHint, relationHint, prefixOverride string) {
 	body, err := readBody(req)
 	if err != nil {
 		http.Error(w, fmt.Sprintf("read body: %v", err), http.StatusBadRequest)
@@ -406,7 +427,7 @@ func (r *Receiver) handleLogs(w http.ResponseWriter, req *http.Request, hintSess
 	records, svcName, attrSession := extractLogs(&payload)
 	if len(records) > 0 {
 		sessionID := firstNonEmpty(hintSession, attrSession, svcName, "default")
-		run, err := r.resolveRun(sessionID, hintRun, parentHint, svcName, prefixOverride)
+		run, err := r.resolveRun(sessionID, hintRun, parentHint, relationHint, svcName, prefixOverride)
 		if err != nil {
 			http.Error(w, fmt.Sprintf("resolve run: %v", err), http.StatusInternalServerError)
 			return
@@ -421,7 +442,7 @@ func (r *Receiver) handleLogs(w http.ResponseWriter, req *http.Request, hintSess
 	writeOTLPResponse(w, isJSON, &collectorlogspb.ExportLogsServiceResponse{})
 }
 
-func (r *Receiver) resolveRun(sessionID, explicitRunID, parentHint, serviceName, prefixOverride string) (*activeRun, error) {
+func (r *Receiver) resolveRun(sessionID, explicitRunID, parentHint, relationHint, serviceName, prefixOverride string) (*activeRun, error) {
 	sessionID = store.SanitizeID(sessionID)
 	now := r.nowFunc()
 
@@ -438,7 +459,18 @@ func (r *Receiver) resolveRun(sessionID, explicitRunID, parentHint, serviceName,
 		if parentID == "" {
 			parentID = store.LatestRunInSession(r.sessionsDir, sessionID)
 		}
-		run, err := r.openNewRunLocked(sessionID, explicitRunID, parentID, "", serviceName, prefixOverride)
+		rel := relationHint
+		if parentID != "" && rel == "" {
+			rel = "continuation"
+		}
+		run, err := r.openNewRunLocked(StartRunOptions{
+			SessionID:   sessionID,
+			RunID:       explicitRunID,
+			ParentRunID: parentID,
+			Relation:    rel,
+			ServiceName: serviceName,
+			S3Prefix:    prefixOverride,
+		})
 		r.mu.Unlock()
 		return run, err
 	}
@@ -477,13 +509,24 @@ func (r *Receiver) resolveRun(sessionID, explicitRunID, parentHint, serviceName,
 	if parentID == "" {
 		parentID = store.LatestRunInSession(r.sessionsDir, sessionID)
 	}
+	rel := relationHint
+	if parentID != "" && rel == "" {
+		rel = "continuation"
+	}
 
 	newRunID := store.NewRunID()
-	return r.openNewRunLocked(sessionID, newRunID, parentID, "", serviceName, prefixOverride)
+	return r.openNewRunLocked(StartRunOptions{
+		SessionID:   sessionID,
+		RunID:       newRunID,
+		ParentRunID: parentID,
+		Relation:    rel,
+		ServiceName: serviceName,
+		S3Prefix:    prefixOverride,
+	})
 }
 
-func (r *Receiver) openNewRunLocked(sessionID, runID, parentRunID, name, serviceName, prefixOverride string) (*activeRun, error) {
-	runDir := filepath.Join(r.sessionsDir, sessionID, runID)
+func (r *Receiver) openNewRunLocked(opts StartRunOptions) (*activeRun, error) {
+	runDir := filepath.Join(r.sessionsDir, opts.SessionID, opts.RunID)
 	dbPath := filepath.Join(runDir, "trace.db")
 
 	db, err := store.Open(dbPath)
@@ -491,11 +534,11 @@ func (r *Receiver) openNewRunLocked(sessionID, runID, parentRunID, name, service
 		return nil, err
 	}
 
-	basePrefix := strings.Trim(prefixOverride, "/")
+	basePrefix := strings.Trim(opts.S3Prefix, "/")
 	if basePrefix == "" {
 		basePrefix = r.defaultPrefix
 	}
-	s3Prefix := path.Join(basePrefix, sessionID, runID)
+	s3Prefix := path.Join(basePrefix, opts.SessionID, opts.RunID)
 
 	var s3Bucket, s3Endpoint string
 	if r.replicator != nil {
@@ -505,16 +548,20 @@ func (r *Receiver) openNewRunLocked(sessionID, runID, parentRunID, name, service
 
 	now := r.nowFunc()
 	meta := store.RunMeta{
-		SessionID:   sessionID,
-		RunID:       runID,
-		ParentRunID: parentRunID,
-		Name:        name,
-		ServiceName: serviceName,
-		Status:      "active",
-		S3Bucket:    s3Bucket,
-		S3Prefix:    s3Prefix,
-		S3Endpoint:  s3Endpoint,
-		StartTimeNS: now.UnixNano(),
+		SessionID:     opts.SessionID,
+		RunID:         opts.RunID,
+		ParentRunID:   opts.ParentRunID,
+		Relation:      opts.Relation,
+		Depth:         opts.Depth,
+		ParentTraceID: opts.ParentTraceID,
+		ParentSpanID:  opts.ParentSpanID,
+		Name:          opts.Name,
+		ServiceName:   opts.ServiceName,
+		Status:        "active",
+		S3Bucket:      s3Bucket,
+		S3Prefix:      s3Prefix,
+		S3Endpoint:    s3Endpoint,
+		StartTimeNS:   now.UnixNano(),
 	}
 	if err := db.SetRunInfo(meta); err != nil {
 		db.Close()
@@ -526,21 +573,23 @@ func (r *Receiver) openNewRunLocked(sessionID, runID, parentRunID, name, service
 	}
 
 	if r.replicator != nil {
-		if err := r.replicator.Start(runID, dbPath, s3Prefix); err != nil {
-			log.Printf("otlp: warning: replicator.Start(%s/%s) failed: %v", sessionID, runID, err)
+		if err := r.replicator.Start(opts.RunID, dbPath, s3Prefix); err != nil {
+			log.Printf("otlp: warning: replicator.Start(%s/%s) failed: %v", opts.SessionID, opts.RunID, err)
 		}
 	}
 
 	run := &activeRun{
-		sessionID: sessionID,
-		runID:     runID,
+		sessionID: opts.SessionID,
+		runID:     opts.RunID,
 		meta:      meta,
 		db:        db,
 		lastWrite: now,
 	}
-	r.byRun[runID] = run
-	r.bySession[sessionID] = run
-	log.Printf("otlp: opened run %s/%s (parent=%q db=%s)", sessionID, runID, parentRunID, dbPath)
+	r.byRun[opts.RunID] = run
+	if opts.Relation != "subagent" {
+		r.bySession[opts.SessionID] = run
+	}
+	log.Printf("otlp: opened run %s/%s (parent=%q relation=%q db=%s)", opts.SessionID, opts.RunID, opts.ParentRunID, opts.Relation, dbPath)
 	return run, nil
 }
 

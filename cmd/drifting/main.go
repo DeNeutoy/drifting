@@ -93,9 +93,10 @@ Usage:
 
 func runCommand(args []string) (int, error) {
 	fs := flag.NewFlagSet("run", flag.ExitOnError)
-	sessionID := fs.String("session", "", "logical session ID (default: command basename)")
+	sessionID := fs.String("session", "", "logical session ID (default: inherited or command basename)")
 	runID := fs.String("id", "", "optional explicit run ID")
-	parentID := fs.String("parent", "", "optional parent run ID (for explicit forking)")
+	parentID := fs.String("parent", "", "optional parent run ID (or 'none' to disable auto-linking)")
+	standalone := fs.Bool("standalone", false, "do not inherit DRIFTING_CONTEXT or auto-link to a parent run")
 	name := fs.String("name", "", "optional display name")
 	prefix := fs.String("prefix", "", "optional S3 prefix override")
 	dir := fs.String("dir", store.DefaultSessionsDir(), "local sessions directory")
@@ -119,6 +120,7 @@ func runCommand(args []string) (int, error) {
 		SessionID:   *sessionID,
 		RunID:       *runID,
 		ParentRunID: *parentID,
+		Standalone:  *standalone,
 		Name:        *name,
 		Prefix:      *prefix,
 		SessionsDir: *dir,

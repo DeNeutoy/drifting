@@ -29,12 +29,70 @@ import (
 
 const maxDiffBytes = 2 << 20 // 2 MiB cap for inline git diff artifacts
 
+// RunContext is propagated via DRIFTING_CONTEXT by `drifting run` so nested
+// `drifting run` invocations automatically attach as sub-agent child runs without
+// conflicting with user-exported DRIFTING_SESSION_ID.
+type RunContext struct {
+	SessionID string
+	RunID     string
+	Depth     int
+}
+
+// FormatContext serializes a RunContext for the DRIFTING_CONTEXT environment variable.
+func FormatContext(sessionID, runID string, depth int) string {
+	return fmt.Sprintf("session=%s,run=%s,depth=%d", sessionID, runID, depth)
+}
+
+// ParseContext parses a DRIFTING_CONTEXT value ("session=<id>,run=<id>,depth=<n>").
+func ParseContext(raw string) (RunContext, bool) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return RunContext{}, false
+	}
+	var ctx RunContext
+	for _, part := range strings.Split(raw, ",") {
+		k, v, ok := strings.Cut(strings.TrimSpace(part), "=")
+		if !ok {
+			continue
+		}
+		k = strings.TrimSpace(k)
+		v = strings.TrimSpace(v)
+		switch k {
+		case "session":
+			ctx.SessionID = v
+		case "run":
+			ctx.RunID = v
+		case "depth":
+			if n, err := strconv.Atoi(v); err == nil && n >= 0 {
+				ctx.Depth = n
+			}
+		}
+	}
+	if ctx.SessionID == "" || ctx.RunID == "" {
+		return RunContext{}, false
+	}
+	return ctx, true
+}
+
+// ParseTraceparent parses a W3C TRACEPARENT header/env value ("00-<32hex>-<16hex>-<2hex>").
+func ParseTraceparent(raw string) (traceID, spanID string, ok bool) {
+	parts := strings.Split(strings.TrimSpace(raw), "-")
+	if len(parts) < 4 {
+		return "", "", false
+	}
+	if len(parts[1]) != 32 || len(parts[2]) != 16 {
+		return "", "", false
+	}
+	return strings.ToLower(parts[1]), strings.ToLower(parts[2]), true
+}
+
 // Options configures a self-contained `drifting run` execution.
 type Options struct {
 	Command     []string
 	SessionID   string
 	RunID       string
 	ParentRunID string
+	Standalone  bool
 	Name        string
 	Prefix      string
 	SessionsDir string
@@ -47,13 +105,16 @@ type Options struct {
 
 // Result describes the outcome of a wrapped execution.
 type Result struct {
-	SessionID string
-	RunID     string
-	DBPath    string
-	RemoteURL string
-	LiveURL   string
-	UploadErr error
-	ExitCode  int
+	SessionID   string
+	RunID       string
+	ParentRunID string
+	Relation    string
+	Depth       int
+	DBPath      string
+	RemoteURL   string
+	LiveURL     string
+	UploadErr   error
+	ExitCode    int
 }
 
 // Execute runs opts.Command with an ephemeral in-process OTLP endpoint, live stdout/stderr capture,
@@ -86,11 +147,51 @@ func Execute(opts Options) (*Result, error) {
 		cfg.Prefix = strings.Trim(opts.Prefix, "/")
 	}
 
-	sessionID := opts.SessionID
+	noParent := opts.Standalone || strings.EqualFold(strings.TrimSpace(opts.ParentRunID), "none")
+	var parentCtx RunContext
+	var hasParentCtx bool
+	if !noParent {
+		parentCtx, hasParentCtx = ParseContext(os.Getenv("DRIFTING_CONTEXT"))
+	}
+
+	sessionID := strings.TrimSpace(opts.SessionID)
+	if sessionID == "" && hasParentCtx {
+		sessionID = parentCtx.SessionID
+	}
+	if sessionID == "" {
+		sessionID = strings.TrimSpace(os.Getenv("DRIFTING_SESSION_ID"))
+	}
 	if sessionID == "" {
 		sessionID = defaultSessionFromCommand(opts.Command)
 	}
 	sessionID = store.SanitizeID(sessionID)
+
+	var (
+		parentRunID   string
+		relation      string
+		depth         int
+		parentTraceID string
+		parentSpanID  string
+	)
+	if !noParent {
+		if opts.ParentRunID != "" {
+			parentRunID = store.SanitizeID(opts.ParentRunID)
+			if hasParentCtx && sessionID == store.SanitizeID(parentCtx.SessionID) && parentRunID == store.SanitizeID(parentCtx.RunID) {
+				relation = "subagent"
+				depth = parentCtx.Depth + 1
+			}
+		} else if hasParentCtx && sessionID == store.SanitizeID(parentCtx.SessionID) {
+			parentRunID = store.SanitizeID(parentCtx.RunID)
+			relation = "subagent"
+			depth = parentCtx.Depth + 1
+		}
+		if relation == "subagent" {
+			if tid, sid, ok := ParseTraceparent(os.Getenv("TRACEPARENT")); ok {
+				parentTraceID = tid
+				parentSpanID = sid
+			}
+		}
+	}
 
 	cwd, _ := os.Getwd()
 	hostname, _ := os.Hostname()
@@ -118,7 +219,18 @@ func Execute(opts Options) (*Result, error) {
 		_ = httpSrv.Serve(ln)
 	}()
 
-	meta, dbPath, err := rec.StartRun(sessionID, opts.RunID, opts.ParentRunID, opts.Name, cfg.Prefix)
+	meta, dbPath, err := rec.StartRun(otlp.StartRunOptions{
+		SessionID:     sessionID,
+		RunID:         opts.RunID,
+		ParentRunID:   parentRunID,
+		NoAutoParent:  noParent,
+		Relation:      relation,
+		Depth:         depth,
+		ParentTraceID: parentTraceID,
+		ParentSpanID:  parentSpanID,
+		Name:          opts.Name,
+		S3Prefix:      cfg.Prefix,
+	})
 	if err != nil {
 		_ = httpSrv.Close()
 		return nil, fmt.Errorf("start run: %w", err)
@@ -166,6 +278,7 @@ func Execute(opts Options) (*Result, error) {
 		"OTEL_EXPORTER_OTLP_PROTOCOL":        "http/protobuf",
 		"DRIFTING_SESSION_ID":                meta.SessionID,
 		"DRIFTING_RUN_ID":                    meta.RunID,
+		"DRIFTING_CONTEXT":                   FormatContext(meta.SessionID, meta.RunID, meta.Depth),
 	})
 
 	stdoutPipe, err := cmd.StdoutPipe()
@@ -298,13 +411,16 @@ func Execute(opts Options) (*Result, error) {
 	uploadErr := rec.FinishRunWithStatus(meta.RunID, status)
 
 	return &Result{
-		SessionID: meta.SessionID,
-		RunID:     meta.RunID,
-		DBPath:    dbPath,
-		RemoteURL: meta.RemoteURL(),
-		LiveURL:   meta.LiveRemoteURL(),
-		UploadErr: uploadErr,
-		ExitCode:  exitCode,
+		SessionID:   meta.SessionID,
+		RunID:       meta.RunID,
+		ParentRunID: meta.ParentRunID,
+		Relation:    meta.Relation,
+		Depth:       meta.Depth,
+		DBPath:      dbPath,
+		RemoteURL:   meta.RemoteURL(),
+		LiveURL:     meta.LiveRemoteURL(),
+		UploadErr:   uploadErr,
+		ExitCode:    exitCode,
 	}, nil
 }
 

@@ -84,26 +84,30 @@ CREATE INDEX IF NOT EXISTS idx_artifacts_key ON artifacts(key);
 // RunMeta holds metadata for a single execution run within a logical session.
 // Layout: <sessions_dir>/<session_id>/<run_id>/trace.db
 type RunMeta struct {
-	SessionID   string   `json:"session_id"`
-	RunID       string   `json:"run_id"`
-	ParentRunID string   `json:"parent_run_id,omitempty"`
-	Name        string   `json:"name,omitempty"`
-	ServiceName string   `json:"service_name,omitempty"`
-	Status      string   `json:"status"` // "active" | "finished" | "failed"
-	S3Bucket    string   `json:"s3_bucket,omitempty"`
-	S3Prefix    string   `json:"s3_prefix,omitempty"`
-	S3Endpoint  string   `json:"s3_endpoint,omitempty"`
-	Command     []string `json:"command,omitempty"`
-	Cwd         string   `json:"cwd,omitempty"`
-	Hostname    string   `json:"hostname,omitempty"`
-	OS          string   `json:"os,omitempty"`
-	Arch        string   `json:"arch,omitempty"`
-	ExitCode    *int     `json:"exit_code,omitempty"`
-	GitBranch   string   `json:"git_branch,omitempty"`
-	GitSHA      string   `json:"git_sha,omitempty"`
-	GitDirty    bool     `json:"git_dirty,omitempty"`
-	StartTimeNS int64    `json:"start_time_ns"`
-	EndTimeNS   int64    `json:"end_time_ns,omitempty"`
+	SessionID     string   `json:"session_id"`
+	RunID         string   `json:"run_id"`
+	ParentRunID   string   `json:"parent_run_id,omitempty"`
+	Relation      string   `json:"relation,omitempty"` // "" | "continuation" | "subagent"
+	Depth         int      `json:"depth,omitempty"`    // 0 for root runs, 1+ for nested sub-agents
+	ParentTraceID string   `json:"parent_trace_id,omitempty"`
+	ParentSpanID  string   `json:"parent_span_id,omitempty"`
+	Name          string   `json:"name,omitempty"`
+	ServiceName   string   `json:"service_name,omitempty"`
+	Status        string   `json:"status"` // "active" | "finished" | "failed"
+	S3Bucket      string   `json:"s3_bucket,omitempty"`
+	S3Prefix      string   `json:"s3_prefix,omitempty"`
+	S3Endpoint    string   `json:"s3_endpoint,omitempty"`
+	Command       []string `json:"command,omitempty"`
+	Cwd           string   `json:"cwd,omitempty"`
+	Hostname      string   `json:"hostname,omitempty"`
+	OS            string   `json:"os,omitempty"`
+	Arch          string   `json:"arch,omitempty"`
+	ExitCode      *int     `json:"exit_code,omitempty"`
+	GitBranch     string   `json:"git_branch,omitempty"`
+	GitSHA        string   `json:"git_sha,omitempty"`
+	GitDirty      bool     `json:"git_dirty,omitempty"`
+	StartTimeNS   int64    `json:"start_time_ns"`
+	EndTimeNS     int64    `json:"end_time_ns,omitempty"`
 }
 
 // RemoteURL returns the finalized S3 object URI for trace.db, or empty if local-only.
@@ -202,14 +206,15 @@ type RunSummary struct {
 
 // DB wraps a SQLite trace database with serialized writes.
 type DB struct {
-	path string
-	mu   sync.Mutex
-	sql  *sql.DB
+	path     string
+	mu       sync.Mutex
+	sql      *sql.DB
+	lockFile *os.File
 }
 
-// NewRunID returns a chronologically sortable, unique run ID like 20261214-003001-a1b2c3.
+// NewRunID returns a chronologically sortable, unique run ID like 20261214-003001-a1b2c3d4.
 func NewRunID() string {
-	var b [3]byte
+	var b [4]byte
 	_, _ = rand.Read(b[:])
 	return fmt.Sprintf("%s-%s", time.Now().UTC().Format("20060102-150405"), hex.EncodeToString(b[:]))
 }
@@ -258,22 +263,29 @@ func DefaultSessionsDir() string {
 }
 
 // Open creates or opens a trace SQLite database in WAL mode and ensures the schema exists.
+// It acquires an exclusive non-blocking flock on <runDir>/.lock to prevent concurrent writers.
 func Open(dbPath string) (*DB, error) {
 	if err := os.MkdirAll(filepath.Dir(dbPath), 0755); err != nil {
 		return nil, fmt.Errorf("mkdir db dir: %w", err)
 	}
+	lockFile, err := acquireRunLock(filepath.Join(filepath.Dir(dbPath), ".lock"))
+	if err != nil {
+		return nil, err
+	}
 	dsn := fmt.Sprintf("file:%s?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)", dbPath)
 	sqlDB, err := sql.Open("sqlite", dsn)
 	if err != nil {
+		releaseRunLock(lockFile)
 		return nil, fmt.Errorf("open sqlite: %w", err)
 	}
 	sqlDB.SetMaxOpenConns(1)
 
 	if _, err := sqlDB.Exec(Schema); err != nil {
 		sqlDB.Close()
+		releaseRunLock(lockFile)
 		return nil, fmt.Errorf("init schema: %w", err)
 	}
-	return &DB{path: dbPath, sql: sqlDB}, nil
+	return &DB{path: dbPath, sql: sqlDB, lockFile: lockFile}, nil
 }
 
 // OpenRead opens an existing trace SQLite database for reading without modifying the schema.
@@ -297,10 +309,14 @@ func (d *DB) Close() error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if d.sql == nil {
+		releaseRunLock(d.lockFile)
+		d.lockFile = nil
 		return nil
 	}
 	err := d.sql.Close()
 	d.sql = nil
+	releaseRunLock(d.lockFile)
+	d.lockFile = nil
 	return err
 }
 
@@ -333,22 +349,28 @@ func (d *DB) SetRunInfo(meta RunMeta) error {
 	defer d.mu.Unlock()
 
 	kv := map[string]string{
-		"session_id":    meta.SessionID,
-		"run_id":        meta.RunID,
-		"parent_run_id": meta.ParentRunID,
-		"name":          meta.Name,
-		"service_name":  meta.ServiceName,
-		"status":        meta.Status,
-		"s3_bucket":     meta.S3Bucket,
-		"s3_prefix":     meta.S3Prefix,
-		"s3_endpoint":   meta.S3Endpoint,
-		"cwd":           meta.Cwd,
-		"hostname":      meta.Hostname,
-		"os":            meta.OS,
-		"arch":          meta.Arch,
-		"git_branch":    meta.GitBranch,
-		"git_sha":       meta.GitSHA,
-		"start_time_ns": strconv.FormatInt(meta.StartTimeNS, 10),
+		"session_id":      meta.SessionID,
+		"run_id":          meta.RunID,
+		"parent_run_id":   meta.ParentRunID,
+		"relation":        meta.Relation,
+		"parent_trace_id": meta.ParentTraceID,
+		"parent_span_id":  meta.ParentSpanID,
+		"name":            meta.Name,
+		"service_name":    meta.ServiceName,
+		"status":          meta.Status,
+		"s3_bucket":       meta.S3Bucket,
+		"s3_prefix":       meta.S3Prefix,
+		"s3_endpoint":     meta.S3Endpoint,
+		"cwd":             meta.Cwd,
+		"hostname":        meta.Hostname,
+		"os":              meta.OS,
+		"arch":            meta.Arch,
+		"git_branch":      meta.GitBranch,
+		"git_sha":         meta.GitSHA,
+		"start_time_ns":   strconv.FormatInt(meta.StartTimeNS, 10),
+	}
+	if meta.Depth > 0 {
+		kv["depth"] = strconv.Itoa(meta.Depth)
 	}
 	if len(meta.Command) > 0 {
 		if b, err := json.Marshal(meta.Command); err == nil {
@@ -735,22 +757,30 @@ func (d *DB) ReadRunInfo() (RunMeta, error) {
 	}
 
 	meta := RunMeta{
-		SessionID:   info["session_id"],
-		RunID:       info["run_id"],
-		ParentRunID: info["parent_run_id"],
-		Name:        info["name"],
-		ServiceName: info["service_name"],
-		Status:      info["status"],
-		S3Bucket:    info["s3_bucket"],
-		S3Prefix:    info["s3_prefix"],
-		S3Endpoint:  info["s3_endpoint"],
-		Cwd:         info["cwd"],
-		Hostname:    info["hostname"],
-		OS:          info["os"],
-		Arch:        info["arch"],
-		GitBranch:   info["git_branch"],
-		GitSHA:      info["git_sha"],
-		GitDirty:    info["git_dirty"] == "true",
+		SessionID:     info["session_id"],
+		RunID:         info["run_id"],
+		ParentRunID:   info["parent_run_id"],
+		Relation:      info["relation"],
+		ParentTraceID: info["parent_trace_id"],
+		ParentSpanID:  info["parent_span_id"],
+		Name:          info["name"],
+		ServiceName:   info["service_name"],
+		Status:        info["status"],
+		S3Bucket:      info["s3_bucket"],
+		S3Prefix:      info["s3_prefix"],
+		S3Endpoint:    info["s3_endpoint"],
+		Cwd:           info["cwd"],
+		Hostname:      info["hostname"],
+		OS:            info["os"],
+		Arch:          info["arch"],
+		GitBranch:     info["git_branch"],
+		GitSHA:        info["git_sha"],
+		GitDirty:      info["git_dirty"] == "true",
+	}
+	if depthStr := info["depth"]; depthStr != "" {
+		if v, err := strconv.Atoi(depthStr); err == nil {
+			meta.Depth = v
+		}
 	}
 	if cmdJSON := info["command"]; cmdJSON != "" {
 		_ = json.Unmarshal([]byte(cmdJSON), &meta.Command)
@@ -860,7 +890,9 @@ func DiscoverRuns(rootDir string) ([]RunSummary, error) {
 	return results, err
 }
 
-// LatestRunInSession returns the most recent run_id found on disk under <rootDir>/<sessionID>/.
+// LatestRunInSession returns the most recent non-subagent run_id found on disk under
+// <rootDir>/<sessionID>/. Sub-agent runs (relation == "subagent") are skipped so that
+// top-level continuations link to the previous root run rather than a spawned worker.
 func LatestRunInSession(rootDir, sessionID string) string {
 	sessionDir := filepath.Join(rootDir, sessionID)
 	entries, err := os.ReadDir(sessionDir)
@@ -880,7 +912,66 @@ func LatestRunInSession(rootDir, sessionID string) string {
 		return ""
 	}
 	sort.Strings(runIDs)
-	return runIDs[len(runIDs)-1]
+	for i := len(runIDs) - 1; i >= 0; i-- {
+		runDir := filepath.Join(sessionDir, runIDs[i])
+		if isSubagentRun(runDir) {
+			continue
+		}
+		return runIDs[i]
+	}
+	return ""
+}
+
+func isSubagentRun(runDir string) bool {
+	if meta, err := ReadMeta(runDir); err == nil {
+		return meta.Relation == "subagent"
+	}
+	db, err := OpenRead(filepath.Join(runDir, "trace.db"))
+	if err != nil {
+		return false
+	}
+	defer db.Close()
+	meta, err := db.ReadRunInfo()
+	if err != nil {
+		return false
+	}
+	return meta.Relation == "subagent"
+}
+
+// ChildRuns returns direct child sub-agent runs under <sessionDir> whose ParentRunID matches parentRunID,
+// sorted chronologically by StartTimeNS / RunID.
+func ChildRuns(sessionDir, parentRunID string) []RunSummary {
+	if parentRunID == "" {
+		return nil
+	}
+	entries, err := os.ReadDir(sessionDir)
+	if err != nil {
+		return nil
+	}
+	var children []RunSummary
+	for _, e := range entries {
+		if !e.IsDir() || e.Name() == parentRunID {
+			continue
+		}
+		dbPath := filepath.Join(sessionDir, e.Name(), "trace.db")
+		if _, err := os.Stat(dbPath); err != nil {
+			continue
+		}
+		summary, err := ReadSummary(dbPath)
+		if err != nil {
+			continue
+		}
+		if summary.Meta.ParentRunID == parentRunID && summary.Meta.Relation == "subagent" {
+			children = append(children, *summary)
+		}
+	}
+	sort.Slice(children, func(i, j int) bool {
+		if children[i].Meta.StartTimeNS != children[j].Meta.StartTimeNS {
+			return children[i].Meta.StartTimeNS < children[j].Meta.StartTimeNS
+		}
+		return children[i].Meta.RunID < children[j].Meta.RunID
+	})
+	return children
 }
 
 // FindRunDB locates trace.db for a run ID, <session>/<run>, or direct path under rootDir.
