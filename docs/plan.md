@@ -40,10 +40,8 @@ A lightweight background daemon (`driftingd`) accepts standard OpenTelemetry tra
 # Terminal 3: run any OTel-instrumented script / agent
 OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:4318 uv run examples/agent_demo.py --thread fix-auth-bug
 
-# Explicit run bracketing / forking (optional)
-RUN_ID=$(./bin/drifting start --thread fix-auth-bug --parent <prev_run_id>)
-OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:4318/s/$RUN_ID uv run examples/agent_demo.py
-./bin/drifting finish "$RUN_ID"
+# Run a command with zero daemon needed (ephemeral OTLP + stdout/stderr + git diffs)
+./bin/drifting run --thread fix-auth-bug -- uv run examples/agent_demo.py --thread fix-auth-bug
 
 # Inspect & export afterwards
 ./bin/drifting ls

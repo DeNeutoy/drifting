@@ -191,6 +191,7 @@ type LogRecord struct {
 type RunSummary struct {
 	Meta       RunMeta `json:"meta"`
 	DBPath     string  `json:"db_path"`
+	SizeBytes  int64   `json:"size_bytes"`
 	SpanCount  int     `json:"span_count"`
 	LogCount   int     `json:"log_count"`
 	ErrorCount int     `json:"error_count"`
@@ -792,9 +793,15 @@ func ReadSummary(dbPath string) (*RunSummary, error) {
 		meta.ThreadID = filepath.Base(filepath.Dir(runDir))
 	}
 
+	var sizeBytes int64
+	if fi, serr := os.Stat(dbPath); serr == nil {
+		sizeBytes = fi.Size()
+	}
+
 	summary := &RunSummary{
-		Meta:   meta,
-		DBPath: dbPath,
+		Meta:      meta,
+		DBPath:    dbPath,
+		SizeBytes: sizeBytes,
 	}
 
 	_ = db.sql.QueryRow("SELECT COUNT(*) FROM spans").Scan(&summary.SpanCount)

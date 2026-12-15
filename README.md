@@ -159,7 +159,7 @@ drifting daemon [--otlp-addr 127.0.0.1:4318] [--session-timeout 2m] [--config PA
 # Live-stream spans and logs (local or S3)
 drifting tail [--dir DIR] [--bucket BKT --prefix PFX] [--thread ID] [--run ID] [--only all|spans|logs]
 
-# List runs with exit codes, counts, and lineage
+# List runs with status, duration, lineage, and size
 drifting ls [--dir DIR] [--thread ID]
 
 # Inspect a run in the terminal (by run ID, thread, local .db path, or s3:// URI)
@@ -167,10 +167,6 @@ drifting show <run_id|thread/run|path|s3://...> | --thread ID [--only all|spans|
 
 # Export a run to Chrome Trace / Perfetto JSON (load at https://ui.perfetto.dev)
 drifting export <run_id|thread/run|path|s3://...> [--format perfetto] [-o trace.json]
-
-# Manually start/fork or finish a run against a running daemon
-drifting start  [--thread ID] [--parent RUN_ID] [--name NAME] [--prefix PFX]
-drifting finish <run_id|thread_id>
 
 # Check daemon status / version
 drifting ping

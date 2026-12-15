@@ -9,7 +9,6 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
-	"strconv"
 	"syscall"
 	"text/tabwriter"
 	"time"
@@ -54,12 +53,6 @@ func main() {
 		err = runShow(args)
 	case "export":
 		err = runExport(args)
-	case "start":
-		err = runStart(args)
-	case "finish":
-		err = runFinish(args)
-	case "session":
-		err = runSessionCompat(args)
 	case "ping":
 		err = runPing(args)
 	case "version", "-v", "--version":
@@ -90,8 +83,6 @@ Usage:
   drifting ls      [--dir DIR] [--thread ID]
   drifting show    <run_id|thread/run|path|s3://...> | --thread ID [--only all|spans|logs] [--artifact KEY]
   drifting export  <run_id|thread/run|path|s3://...> [--format perfetto] [-o trace.json]
-  drifting start   [--thread ID] [--parent RUN_ID] [--name NAME] [--prefix PFX]
-  drifting finish  <run_id|thread_id>
   drifting ping    [--socket PATH]
   drifting version`)
 }
@@ -239,7 +230,7 @@ func runLS(args []string) error {
 	}
 
 	w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(w, "THREAD\tRUN_ID\tSTATUS\tEXIT\tSPANS\tERRORS\tLOGS\tDURATION\tPARENT\tSTARTED")
+	fmt.Fprintln(w, "THREAD\tRUN_ID\tSTATUS\tDURATION\tPARENT\tSTARTED\tSIZE\tREMOTE")
 	for _, s := range filtered {
 		started := "-"
 		if s.Meta.StartTimeNS > 0 {
@@ -251,16 +242,20 @@ func runLS(args []string) error {
 		} else if s.Meta.Status == "active" && s.Meta.StartTimeNS > 0 {
 			dur = time.Since(time.Unix(0, s.Meta.StartTimeNS)).Round(time.Second).String() + "*"
 		}
-		exitStr := "-"
-		if s.Meta.ExitCode != nil {
-			exitStr = strconv.Itoa(*s.Meta.ExitCode)
+		status := s.Meta.Status
+		if s.Meta.ExitCode != nil && *s.Meta.ExitCode != 0 {
+			status = fmt.Sprintf("%s(%d)", status, *s.Meta.ExitCode)
 		}
 		parent := s.Meta.ParentRunID
 		if parent == "" {
 			parent = "-"
 		}
-		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%d\t%d\t%d\t%s\t%s\t%s\n",
-			s.Meta.ThreadID, s.Meta.RunID, s.Meta.Status, exitStr, s.SpanCount, s.ErrorCount, s.LogCount, dur, parent, started)
+		remote := "-"
+		if s.Meta.S3Bucket != "" {
+			remote = "s3://" + s.Meta.S3Bucket
+		}
+		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
+			s.Meta.ThreadID, s.Meta.RunID, status, dur, parent, started, formatBytes(s.SizeBytes), remote)
 	}
 	return w.Flush()
 }
@@ -316,77 +311,6 @@ func runExport(args []string) error {
 		fmt.Fprintf(os.Stderr, "Exported %s -> %s (load at https://ui.perfetto.dev)\n", displayPath, *outPath)
 	}
 	return nil
-}
-
-func runStart(args []string) error {
-	fs := flag.NewFlagSet("start", flag.ExitOnError)
-	threadID := fs.String("thread", "default", "logical thread / conversation ID")
-	runID := fs.String("id", "", "optional explicit run ID")
-	parentID := fs.String("parent", "", "optional parent run ID (for explicit forking)")
-	name := fs.String("name", "", "optional display name")
-	prefix := fs.String("prefix", "", "optional S3 prefix override")
-	sock := fs.String("socket", daemonclient.DefaultSocketPath(), "drifting daemon socket path")
-	_ = fs.Parse(args)
-
-	resp, err := daemonclient.Send(*sock, daemonclient.Request{
-		Action:      "start_run",
-		ThreadID:    *threadID,
-		RunID:       *runID,
-		ParentRunID: *parentID,
-		Name:        *name,
-		S3Prefix:    *prefix,
-	})
-	if err != nil {
-		return fmt.Errorf("could not reach drifting daemon at %s: %w", *sock, err)
-	}
-	if !resp.OK {
-		return fmt.Errorf("daemon error: %s", resp.Error)
-	}
-	fmt.Println(resp.RunID)
-	if resp.OTLPAddr != "" {
-		fmt.Fprintf(os.Stderr, "thread=%s run=%s parent=%s\n", resp.ThreadID, resp.RunID, resp.ParentRunID)
-		fmt.Fprintf(os.Stderr, "OTEL_EXPORTER_OTLP_ENDPOINT=http://%s/s/%s\n", resp.OTLPAddr, resp.RunID)
-	}
-	return nil
-}
-
-func runFinish(args []string) error {
-	fs := flag.NewFlagSet("finish", flag.ExitOnError)
-	sock := fs.String("socket", daemonclient.DefaultSocketPath(), "drifting daemon socket path")
-	pos, err := parseFlagsAnywhere(fs, args)
-	if err != nil {
-		return err
-	}
-	if len(pos) < 1 {
-		return fmt.Errorf("usage: drifting finish <run_id|thread_id>")
-	}
-
-	resp, err := daemonclient.Send(*sock, daemonclient.Request{
-		Action: "finish",
-		RunID:  pos[0],
-	})
-	if err != nil {
-		return fmt.Errorf("could not reach drifting daemon at %s: %w", *sock, err)
-	}
-	if !resp.OK {
-		return fmt.Errorf("daemon error: %s", resp.Error)
-	}
-	fmt.Fprintf(os.Stderr, "Finished %s\n", resp.RunID)
-	return nil
-}
-
-func runSessionCompat(args []string) error {
-	if len(args) < 1 {
-		return fmt.Errorf("usage: drifting start|finish [flags]")
-	}
-	switch args[0] {
-	case "start":
-		return runStart(args[1:])
-	case "finish":
-		return runFinish(args[1:])
-	default:
-		return fmt.Errorf("unknown session subcommand %q (use 'drifting start' or 'drifting finish')", args[0])
-	}
 }
 
 func runPing(args []string) error {
