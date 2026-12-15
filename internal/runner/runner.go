@@ -52,6 +52,7 @@ type Result struct {
 	DBPath    string
 	RemoteURL string
 	LiveURL   string
+	UploadErr error
 	ExitCode  int
 }
 
@@ -294,7 +295,7 @@ func Execute(opts Options) (*Result, error) {
 	_ = rec.UpdateRunMeta(meta.RunID, func(m *store.RunMeta) {
 		m.ExitCode = &exitCode
 	})
-	_ = rec.FinishRunWithStatus(meta.RunID, status)
+	uploadErr := rec.FinishRunWithStatus(meta.RunID, status)
 
 	return &Result{
 		ThreadID:  meta.ThreadID,
@@ -302,6 +303,7 @@ func Execute(opts Options) (*Result, error) {
 		DBPath:    dbPath,
 		RemoteURL: meta.RemoteURL(),
 		LiveURL:   meta.LiveRemoteURL(),
+		UploadErr: uploadErr,
 		ExitCode:  exitCode,
 	}, nil
 }

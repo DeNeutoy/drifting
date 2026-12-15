@@ -86,9 +86,10 @@ export DRIFTING_S3_PREFIX=sessions
 # export DRIFTING_SESSION_TIMEOUT=2m
 ```
 
-Then tail live from another machine:
+Then list or tail runs from another machine:
 
 ```bash
+drifting ls --remote --bucket my-drifting-bucket --prefix sessions
 drifting tail --bucket my-drifting-bucket --prefix sessions
 drifting tail --bucket my-drifting-bucket --prefix sessions --thread fix-auth-bug
 ```

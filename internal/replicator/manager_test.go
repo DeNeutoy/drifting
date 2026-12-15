@@ -74,3 +74,34 @@ func TestStopCheckpointsAndUploadsFinalDB(t *testing.T) {
 		t.Fatalf("expected .done sentinel to exist: %v", err)
 	}
 }
+
+type failingUploader struct{ err error }
+
+func (f *failingUploader) UploadFile(_ context.Context, _ string, _ string, _ string) error {
+	return f.err
+}
+
+func TestStopReturnsUploadErrorAndSkipsDoneSentinel(t *testing.T) {
+	dir := t.TempDir()
+	sessDir := filepath.Join(dir, "sess-fail")
+	dbPath := filepath.Join(sessDir, "trace.db")
+
+	db, err := store.Open(dbPath)
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	db.Close()
+
+	mgr := NewManager("", "", "", "")
+	mgr.SetUploader(&failingUploader{err: os.ErrPermission})
+
+	if err := mgr.Start("sess-fail", dbPath, "traces/sess-fail"); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	if err := mgr.Stop("sess-fail"); err == nil {
+		t.Fatalf("expected Stop to return upload error")
+	}
+	if _, err := os.Stat(filepath.Join(sessDir, ".done")); !os.IsNotExist(err) {
+		t.Fatalf("expected .done sentinel NOT to exist on upload failure")
+	}
+}

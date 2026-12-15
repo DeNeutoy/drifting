@@ -82,7 +82,7 @@ Usage:
   drifting run        [--thread ID] [--parent RUN_ID] [--prefix PFX] [--no-git] [--quiet] -- <cmd...>
   drifting daemon     [--otlp-addr 127.0.0.1:4318] [--session-timeout 2m] [--config PATH]
   drifting tail       [--dir DIR] [--bucket BKT --prefix PFX] [--thread ID] [--run ID] [--only all|spans|logs]
-  drifting ls         [--dir DIR] [--thread ID]
+  drifting ls         [--dir DIR] [--thread ID] [--remote] [--bucket BKT --prefix PFX]
   drifting show       <run_id|thread/run|path|s3://...> | --thread ID [--only all|spans|logs] [--artifact KEY]
   drifting export     <run_id|thread/run|path|s3://...> [--format perfetto] [-o trace.json]
   drifting configure  [--show] [--bucket BKT --region REG] [--local]
@@ -128,7 +128,12 @@ func runCommand(args []string) (int, error) {
 		return 1, err
 	}
 
-	if !*quiet {
+	if res.UploadErr != nil {
+		fmt.Fprintf(os.Stderr, "[drifting] warning: S3 upload failed (%v) — saved locally at %s\n", res.UploadErr, res.DBPath)
+		if !*quiet {
+			fmt.Fprintf(os.Stderr, "[drifting] inspect with: drifting show %s\n", res.RunID)
+		}
+	} else if !*quiet {
 		if res.RemoteURL != "" {
 			fmt.Fprintf(os.Stderr, "[drifting] saved %s/%s (exit=%d) -> %s\n",
 				res.ThreadID, res.RunID, res.ExitCode, res.RemoteURL)
@@ -213,7 +218,16 @@ func runLS(args []string) error {
 	fs := flag.NewFlagSet("ls", flag.ExitOnError)
 	dir := fs.String("dir", store.DefaultSessionsDir(), "sessions directory")
 	threadFilter := fs.String("thread", "", "filter by thread ID")
+	remote := fs.Bool("remote", false, "list runs from configured S3 bucket instead of local disk")
+	bucket := fs.String("bucket", "", "S3 bucket to list runs from (implies --remote)")
+	prefix := fs.String("prefix", "", "S3 prefix override (default from config or 'sessions')")
+	region := fs.String("region", "", "AWS region override for S3")
+	endpoint := fs.String("endpoint", "", "custom S3 endpoint URL (for R2/MinIO)")
 	_ = fs.Parse(args)
+
+	if *remote || *bucket != "" {
+		return runLSRemote(*bucket, *prefix, *region, *endpoint, *threadFilter)
+	}
 
 	summaries, err := store.DiscoverRuns(*dir)
 	if err != nil {
@@ -232,9 +246,63 @@ func runLS(args []string) error {
 		return nil
 	}
 
+	return renderLSTable(filtered)
+}
+
+func runLSRemote(bucket, prefix, region, endpoint, threadFilter string) error {
+	cfg, _ := config.Load(config.DefaultConfigPath())
+	if bucket == "" {
+		bucket = cfg.Bucket
+	}
+	if bucket == "" {
+		return fmt.Errorf("no S3 bucket configured (run 'drifting configure' or pass --bucket)")
+	}
+	if prefix == "" {
+		prefix = cfg.Prefix
+	}
+	if region == "" {
+		region = cfg.Region
+	}
+	if endpoint == "" {
+		endpoint = cfg.Endpoint
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	runs, err := syncer.ListRemoteRuns(ctx, syncer.ListOptions{
+		Bucket:       bucket,
+		Region:       region,
+		Prefix:       prefix,
+		Endpoint:     endpoint,
+		ThreadFilter: threadFilter,
+	})
+	if err != nil {
+		return err
+	}
+	if len(runs) == 0 {
+		fmt.Printf("No runs found in s3://%s/%s\n", bucket, prefix)
+		return nil
+	}
+
+	summaries := make([]store.RunSummary, 0, len(runs))
+	for _, r := range runs {
+		meta := r.Meta
+		if meta.StartTimeNS == 0 && !r.LastModified.IsZero() {
+			meta.StartTimeNS = r.LastModified.UnixNano()
+		}
+		summaries = append(summaries, store.RunSummary{
+			Meta:      meta,
+			SizeBytes: r.SizeBytes,
+		})
+	}
+	return renderLSTable(summaries)
+}
+
+func renderLSTable(summaries []store.RunSummary) error {
 	w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
 	fmt.Fprintln(w, "THREAD\tRUN_ID\tSTATUS\tDURATION\tPARENT\tSTARTED\tSIZE\tREMOTE")
-	for _, s := range filtered {
+	for _, s := range summaries {
 		started := "-"
 		if s.Meta.StartTimeNS > 0 {
 			started = time.Unix(0, s.Meta.StartTimeNS).Format("2006-01-02 15:04:05")

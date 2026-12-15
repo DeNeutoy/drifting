@@ -81,6 +81,7 @@ type Manager struct {
 	region      string
 	endpoint    string
 	uploader    ObjectUploader
+	initErr     error
 }
 
 // NewManager creates a replicator manager. If bucket is empty, runs in local-only mode.
@@ -95,6 +96,7 @@ func NewManager(storageType, bucket, region, endpoint string) *Manager {
 	if bucket != "" {
 		u, err := newS3Uploader(bucket, region, endpoint)
 		if err != nil {
+			m.initErr = err
 			log.Printf("replicator: warning: failed to init S3 uploader (%v), final uploads disabled", err)
 		} else {
 			m.uploader = u
@@ -220,10 +222,12 @@ func (m *Manager) Stop(sessionID string) error {
 	}
 
 	// Upload finalized plain .db and updated meta.json.
+	var uploadErr error
 	if uploader != nil {
 		dbKey := path.Join(e.s3Prefix, filepath.Base(e.dbPath))
 		if err := uploader.UploadFile(ctx, dbKey, e.dbPath, "application/vnd.sqlite3"); err != nil {
 			log.Printf("replicator: finalized db upload failed for %s (%s): %v", sessionID, dbKey, err)
+			uploadErr = fmt.Errorf("upload %s: %w", dbKey, err)
 		} else {
 			log.Printf("replicator: uploaded finalized %s (%s)", dbKey, e.dbPath)
 		}
@@ -233,15 +237,23 @@ func (m *Manager) Stop(sessionID string) error {
 			metaKey := path.Join(e.s3Prefix, "meta.json")
 			if err := uploader.UploadFile(ctx, metaKey, metaPath, "application/json"); err != nil {
 				log.Printf("replicator: final meta.json upload failed for %s: %v", sessionID, err)
+				if uploadErr == nil {
+					uploadErr = fmt.Errorf("upload %s: %w", metaKey, err)
+				}
 			}
 		}
+	} else if m.bucket != "" && m.initErr != nil {
+		uploadErr = fmt.Errorf("s3 uploader unavailable: %w", m.initErr)
 	}
 
-	// Write local .done sentinel.
-	donePath := filepath.Join(filepath.Dir(e.dbPath), ".done")
-	_ = os.WriteFile(donePath, nil, 0644)
+	// Write local .done sentinel only if upload succeeded (or running local-only),
+	// so failed uploads can be retried by daemon crash recovery.
+	if uploadErr == nil {
+		donePath := filepath.Join(filepath.Dir(e.dbPath), ".done")
+		_ = os.WriteFile(donePath, nil, 0644)
+	}
 
-	return nil
+	return uploadErr
 }
 
 // StopAll stops and finalizes all active sessions.

@@ -181,8 +181,7 @@ func (r *Receiver) FinishRunWithStatus(runOrThreadID, status string) error {
 	r.mu.Unlock()
 
 	if ok {
-		r.finalizeRun(run, status)
-		return nil
+		return r.finalizeRun(run, status)
 	}
 
 	// Fall back to stopping a standalone externally registered DB in replicator.
@@ -254,7 +253,7 @@ func (r *Receiver) ReapIdleOnce() {
 	}
 }
 
-func (r *Receiver) finalizeRun(run *activeRun, status string) {
+func (r *Receiver) finalizeRun(run *activeRun, status string) error {
 	if status == "" {
 		status = "finished"
 	}
@@ -268,8 +267,10 @@ func (r *Receiver) finalizeRun(run *activeRun, status string) {
 	if r.replicator != nil {
 		if err := r.replicator.Stop(run.runID); err != nil {
 			log.Printf("otlp: replicator stop warning for %s/%s: %v", run.threadID, run.runID, err)
+			return err
 		}
 	}
+	return nil
 }
 
 // Handler returns the http.Handler serving OTLP/HTTP trace and log routes.
