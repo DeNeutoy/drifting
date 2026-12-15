@@ -82,9 +82,9 @@ func printUsage() {
 Usage:
   drifting run        [--session ID] [--parent RUN_ID] [--prefix PFX] [--no-git] [--quiet] -- <cmd...>
   drifting daemon     [--otlp-addr 127.0.0.1:4318] [--session-timeout 2m] [--config PATH]
-  drifting tail       [--dir DIR] [--bucket BKT --prefix PFX] [--session ID] [--run ID] [--only all|spans|logs]
+  drifting tail       [--dir DIR] [--bucket BKT --prefix PFX] [--session ID] [--run ID] [--only all|spans|logs|events]
   drifting ls         [dir|s3://...] [--dir DIR] [--remote] [--session ID]
-  drifting show       <run_id|session/run|path|s3://...> | --session ID [--only all|spans|logs] [--artifact KEY]
+  drifting show       <run_id|session/run|path|s3://...> | --session ID [--only all|spans|logs|events] [--artifact KEY]
   drifting export     <run_id|session/run|path|s3://...> [--format perfetto] [-o trace.json]
   drifting configure  [--show] [--bucket BKT --region REG] [--local]
   drifting ping       [--socket PATH]
@@ -156,7 +156,7 @@ func runTail(args []string) error {
 	endpoint := fs.String("endpoint", "", "custom S3 endpoint URL (for R2/MinIO)")
 	sessionID := fs.String("session", "", "only tail runs in this session ID")
 	runID := fs.String("run", "", "only tail this specific run ID")
-	only := fs.String("only", "all", "filter stream: all | spans | logs")
+	only := fs.String("only", "all", "filter stream: all | spans | logs | events")
 	interval := fs.Duration("interval", 500*time.Millisecond, "SQLite poll interval")
 	noColor := fs.Bool("no-color", false, "disable ANSI colors")
 	_ = fs.Parse(args)

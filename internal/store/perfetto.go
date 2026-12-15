@@ -187,12 +187,17 @@ func ExportPerfetto(db *DB, w io.Writer) error {
 		}
 
 		label := "log"
-		if r.Severity != "" {
+		cat := "log"
+		if r.EventName != "" {
+			label = r.EventName
+			cat = "event"
+			args["event_name"] = r.EventName
+		} else if r.Severity != "" {
 			label = "log:" + r.Severity
 		}
 		events = append(events, chromeTraceEvent{
 			Name: label,
-			Cat:  "log",
+			Cat:  cat,
 			Ph:   "i",
 			S:    "t",
 			Ts:   float64(r.TimestampNS) / 1000.0,

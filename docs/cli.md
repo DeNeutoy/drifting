@@ -4,9 +4,9 @@
 Usage:
   drifting run        [--session ID] [--parent RUN_ID] [--prefix PFX] [--no-git] [--quiet] -- <cmd...>
   drifting daemon     [--otlp-addr 127.0.0.1:4318] [--session-timeout 2m] [--config PATH]
-  drifting tail       [--dir DIR] [--bucket BKT --prefix PFX] [--session ID] [--run ID] [--only all|spans|logs]
+  drifting tail       [--dir DIR] [--bucket BKT --prefix PFX] [--session ID] [--run ID] [--only all|spans|logs|events]
   drifting ls         [dir|s3://...] [--dir DIR] [--remote] [--session ID]
-  drifting show       <run_id|session/run|path|s3://...> | --session ID [--only all|spans|logs] [--artifact KEY]
+  drifting show       <run_id|session/run|path|s3://...> | --session ID [--only all|spans|logs|events] [--artifact KEY]
   drifting export     <run_id|session/run|path|s3://...> [--format perfetto] [-o trace.json]
   drifting configure  [--show] [--bucket BKT --region REG] [--local]
   drifting ping       [--socket PATH]
@@ -70,14 +70,14 @@ drifting daemon [--otlp-addr 127.0.0.1:4318] [--session-timeout 2m] [--config PA
 Inspect a run in the terminal — metadata, remote/live S3 URIs, indented span tree, chronologically sorted logs, process stats, and captured artifacts.
 
 ```bash
-drifting show <run_id|session/run|path|s3://...> [--only all|spans|logs] [--artifact KEY]
-drifting show --session <session_id>             [--only all|spans|logs] [--artifact KEY]
+drifting show <run_id|session/run|path|s3://...> [--only all|spans|logs|events] [--artifact KEY]
+drifting show --session <session_id>             [--only all|spans|logs|events] [--artifact KEY]
 ```
 
 | Flag | Default | Description |
 |---|---|---|
 | `--session ID` | `""` | Inspect the latest run in this session |
-| `--only MODE` | `all` | Filter sections: `all`, `spans`, or `logs` |
+| `--only MODE` | `all` | Filter sections: `all`, `spans`, `logs`, or `events` |
 | `--artifact KEY` | `""` | Print raw artifact payload to stdout (e.g. `git.diff.end`) |
 | `--dir DIR` | `~/.drifting/sessions` | Local sessions directory |
 | `--region REG` | From config | AWS region override for `s3://` URIs |
@@ -103,7 +103,7 @@ drifting ls --dir s3://my-bucket/sessions/ [--session ID]
 Stream spans and logs live to the terminal from local SQLite files or directly from S3 (using Litestream `Follow` mode while active and plain `.db` download once finalized).
 
 ```bash
-drifting tail [--dir DIR] [--bucket BKT --prefix PFX] [--session ID] [--run ID] [--only all|spans|logs]
+drifting tail [--dir DIR] [--bucket BKT --prefix PFX] [--session ID] [--run ID] [--only all|spans|logs|events]
 ```
 
 | Flag | Default | Description |
@@ -115,7 +115,7 @@ drifting tail [--dir DIR] [--bucket BKT --prefix PFX] [--session ID] [--run ID] 
 | `--endpoint URL` | From config | Custom S3 endpoint (R2/MinIO) |
 | `--session ID` | `""` | Filter to one session |
 | `--run ID` | `""` | Filter to one run |
-| `--only MODE` | `all` | Filter stream: `all`, `spans`, or `logs` |
+| `--only MODE` | `all` | Filter stream: `all`, `spans`, `logs`, or `events` |
 | `--interval DUR` | `500ms` | SQLite poll interval |
 | `--no-color` | `false` | Disable ANSI colors |
 

@@ -156,12 +156,15 @@ func (t *Tailer) PollOnce() {
 			}
 		}
 
-		if t.opts.Only == "all" || t.opts.Only == "logs" {
+		if t.opts.Only == "all" || t.opts.Only == "logs" || t.opts.Only == "events" {
 			logs, err := db.QueryLogsAfter(cur.lastLogID, 500)
 			if err == nil {
 				for _, r := range logs {
 					if r.ID > cur.lastLogID {
 						cur.lastLogID = r.ID
+					}
+					if t.opts.Only == "events" && r.EventName == "" {
+						continue
 					}
 					events = append(events, streamEvent{
 						tsNS: r.TimestampNS,
@@ -249,6 +252,41 @@ func (t *Tailer) formatSpan(label string, s store.Span) string {
 
 func (t *Tailer) formatLog(label string, r store.LogRecord) string {
 	ts := formatTimeNS(r.TimestampNS)
+
+	spanRef := ""
+	if r.SpanID != "" {
+		short := r.SpanID
+		if len(short) > 8 {
+			short = short[:8]
+		}
+		spanRef = " " + t.colorize("90", "(span="+short+")")
+	}
+
+	if r.EventName != "" {
+		tag := t.colorize("36;1", "EVT ")
+		payload := r.Body
+		if payload == "" {
+			payload = formatBriefAttrs(r.Attributes, 4)
+		}
+		if payload != "" {
+			return fmt.Sprintf("%s %s %s %s  %s%s",
+				t.colorize("90", ts),
+				t.colorize("35", "["+label+"]"),
+				tag,
+				t.colorize("36", r.EventName),
+				payload,
+				spanRef,
+			)
+		}
+		return fmt.Sprintf("%s %s %s %s%s",
+			t.colorize("90", ts),
+			t.colorize("35", "["+label+"]"),
+			tag,
+			t.colorize("36", r.EventName),
+			spanRef,
+		)
+	}
+
 	tag := t.colorize("33;1", "LOG ")
 	switch r.Source {
 	case "stdout":
@@ -268,15 +306,6 @@ func (t *Tailer) formatLog(label string, r store.LogRecord) string {
 		sevColor = "33"
 	case strings.Contains(sev, "DEBUG"):
 		sevColor = "90"
-	}
-
-	spanRef := ""
-	if r.SpanID != "" {
-		short := r.SpanID
-		if len(short) > 8 {
-			short = short[:8]
-		}
-		spanRef = " " + t.colorize("90", "(span="+short+")")
 	}
 
 	return fmt.Sprintf("%s %s %s %-5s %s%s",

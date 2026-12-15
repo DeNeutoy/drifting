@@ -729,9 +729,17 @@ func extractLogs(req *collectorlogspb.ExportLogsServiceRequest) ([]store.LogReco
 					}
 				}
 
+				eventName := strings.TrimSpace(lr.GetEventName())
+				if eventName == "" {
+					if s, ok := attrs["event.name"].(string); ok {
+						eventName = strings.TrimSpace(s)
+					}
+				}
+
 				out = append(out, store.LogRecord{
 					TimestampNS: ts,
 					Source:      "otlp",
+					EventName:   eventName,
 					Severity:    sev,
 					Body:        body,
 					TraceID:     hex.EncodeToString(lr.GetTraceId()),

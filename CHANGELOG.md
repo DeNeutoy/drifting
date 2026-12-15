@@ -4,7 +4,7 @@
 
 ### Added
 
-- Single-binary OTLP/HTTP trace & log flight recorder (`drifting`) backed by local SQLite (WAL) with live Litestream streaming and finalized `.db` uploads to S3/R2/MinIO.
+- Single-binary OTLP/HTTP trace, log, and log-based event flight recorder (`drifting`) backed by local SQLite (WAL) with live Litestream streaming and finalized `.db` uploads to S3/R2/MinIO.
 - Session/run model (`<session_id>/<run_id>/trace.db`) with `parent_run_id` lineage and automatic inactivity rollover.
 - `drifting run -- <cmd>`: zero-daemon command wrapper with automatic OTLP env injection, `stdout`/`stderr` capture, exit code propagation, CPU/RSS sampling, and start/end `git diff` artifacts.
 - `drifting daemon` for always-on OTLP ingestion on `:4318`.

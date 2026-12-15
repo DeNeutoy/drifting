@@ -40,7 +40,7 @@ Every `trace.db` has five tables aligned on Unix nanosecond timestamps:
 |---|---|---|
 | `session_info` | Key-value run metadata | `key`, `value` (`session_id`, `run_id`, `parent_run_id`, `status`, `exit_code`, `command`, `git_branch`, `git_sha`, `s3_bucket`, `s3_prefix`, ...) |
 | `spans` | OpenTelemetry spans | `trace_id`, `span_id`, `parent_span_id`, `name`, `start_time_ns`, `end_time_ns`, `duration_ns`, `status_code`, `attributes`, `events` |
-| `logs` | OTLP logs + captured `stdout`/`stderr` | `timestamp_ns`, `source`, `severity`, `body`, `trace_id`, `span_id`, `attributes` |
+| `logs` | OTLP logs, OTel log-based events & `stdout`/`stderr` | `timestamp_ns`, `source`, `event_name`, `severity`, `body`, `trace_id`, `span_id`, `attributes` |
 | `process_events` | Process lifecycle & CPU/RSS samples | `timestamp_ns`, `kind` (`process.start`, `process.stats`, `process.exit`), `data` (JSON) |
 | `artifacts` | Attached diffs / blobs | `timestamp_ns`, `span_id`, `key` (`git.diff.start`, `git.diff.end`), `media_type`, `data` |
 

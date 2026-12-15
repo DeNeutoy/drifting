@@ -51,7 +51,7 @@ func runShow(args []string) error {
 	sessionFilter := fs.String("session", "", "select latest run in this session when no target is given")
 	region := fs.String("region", "", "AWS region for s3:// URIs (default from config)")
 	endpoint := fs.String("endpoint", "", "custom S3 endpoint URL for s3:// URIs (R2/MinIO)")
-	only := fs.String("only", "all", "sections to show: all | spans | logs")
+	only := fs.String("only", "all", "sections to show: all | spans | logs | events")
 	artifactKey := fs.String("artifact", "", "print raw contents of an artifact by key (e.g. git.diff.end)")
 	pos, err := parseFlagsAnywhere(fs, args)
 	if err != nil {
@@ -179,7 +179,7 @@ func renderRunShow(w io.Writer, db *store.DB, displayPath, only string) error {
 		fmt.Fprintln(w, "Remote:   local-only")
 	}
 
-	if only != "logs" {
+	if only == "all" || only == "spans" {
 		fmt.Fprintf(w, "\nSpans (%d):\n", len(spans))
 		if len(spans) == 0 {
 			fmt.Fprintln(w, "  (none)")
@@ -188,18 +188,29 @@ func renderRunShow(w io.Writer, db *store.DB, displayPath, only string) error {
 		}
 	}
 
-	if only != "spans" {
-		sort.Slice(logs, func(i, j int) bool {
-			if logs[i].TimestampNS != logs[j].TimestampNS {
-				return logs[i].TimestampNS < logs[j].TimestampNS
+	if only == "all" || only == "logs" || only == "events" {
+		filtered := logs
+		heading := "Logs"
+		if only == "events" {
+			heading = "Events"
+			filtered = nil
+			for _, rec := range logs {
+				if rec.EventName != "" {
+					filtered = append(filtered, rec)
+				}
 			}
-			return logs[i].ID < logs[j].ID
+		}
+		sort.Slice(filtered, func(i, j int) bool {
+			if filtered[i].TimestampNS != filtered[j].TimestampNS {
+				return filtered[i].TimestampNS < filtered[j].TimestampNS
+			}
+			return filtered[i].ID < filtered[j].ID
 		})
-		fmt.Fprintf(w, "\nLogs (%d):\n", len(logs))
-		if len(logs) == 0 {
+		fmt.Fprintf(w, "\n%s (%d):\n", heading, len(filtered))
+		if len(filtered) == 0 {
 			fmt.Fprintln(w, "  (none)")
 		} else {
-			for _, rec := range logs {
+			for _, rec := range filtered {
 				ts := time.Unix(0, rec.TimestampNS).Format("15:04:05.000")
 				tag := formatLogTag(rec)
 				spanTag := ""
@@ -210,7 +221,19 @@ func renderRunShow(w io.Writer, db *store.DB, displayPath, only string) error {
 					}
 					spanTag = fmt.Sprintf(" [span=%s]", sid)
 				}
-				fmt.Fprintf(w, "  %s  %-5s%s  %s\n", ts, tag, spanTag, rec.Body)
+				if rec.EventName != "" {
+					payload := rec.Body
+					if payload == "" {
+						payload = compactAttributes(rec.Attributes, 4)
+					}
+					if payload != "" {
+						fmt.Fprintf(w, "  %s  %-5s%s  %s  %s\n", ts, tag, spanTag, rec.EventName, payload)
+					} else {
+						fmt.Fprintf(w, "  %s  %-5s%s  %s\n", ts, tag, spanTag, rec.EventName)
+					}
+				} else {
+					fmt.Fprintf(w, "  %s  %-5s%s  %s\n", ts, tag, spanTag, rec.Body)
+				}
 			}
 		}
 	}
@@ -305,6 +328,9 @@ func compactAttributes(raw string, maxKeys int) string {
 }
 
 func formatLogTag(rec store.LogRecord) string {
+	if rec.EventName != "" {
+		return "EVT"
+	}
 	switch rec.Source {
 	case "stdout":
 		return "OUT"

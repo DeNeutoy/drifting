@@ -165,3 +165,92 @@ func TestOTLPSessionRolloverAndLineage(t *testing.T) {
 		t.Fatalf("unexpected counts: run1=(%d,%d) run2=(%d,%d)", run1.SpanCount, run1.LogCount, run2.SpanCount, run2.LogCount)
 	}
 }
+
+func TestOTLPLogBasedEvents(t *testing.T) {
+	sessionsDir := t.TempDir()
+	rec := NewReceiver(Options{
+		SessionsDir:    sessionsDir,
+		SessionTimeout: 60 * time.Second,
+	})
+	defer rec.FinishAll()
+
+	srv := httptest.NewServer(rec.Handler())
+	defer srv.Close()
+
+	logReq := &collectorlogspb.ExportLogsServiceRequest{
+		ResourceLogs: []*logspb.ResourceLogs{
+			{
+				Resource: &resourcepb.Resource{
+					Attributes: []*commonpb.KeyValue{
+						{Key: "service.name", Value: &commonpb.AnyValue{Value: &commonpb.AnyValue_StringValue{StringValue: "coding-agent"}}},
+						{Key: "session.id", Value: &commonpb.AnyValue{Value: &commonpb.AnyValue_StringValue{StringValue: "evt-session"}}},
+					},
+				},
+				ScopeLogs: []*logspb.ScopeLogs{
+					{
+						LogRecords: []*logspb.LogRecord{
+							{
+								TimeUnixNano: 1000,
+								EventName:    "gen_ai.user.message",
+								SeverityText: "INFO",
+								Body: &commonpb.AnyValue{
+									Value: &commonpb.AnyValue_KvlistValue{
+										KvlistValue: &commonpb.KeyValueList{
+											Values: []*commonpb.KeyValue{
+												{Key: "content", Value: &commonpb.AnyValue{Value: &commonpb.AnyValue_StringValue{StringValue: "fix the JWT bug"}}},
+											},
+										},
+									},
+								},
+							},
+							{
+								TimeUnixNano: 2000,
+								SeverityText: "INFO",
+								Body:         &commonpb.AnyValue{Value: &commonpb.AnyValue_StringValue{StringValue: "edited auth/tokens.py"}},
+								Attributes: []*commonpb.KeyValue{
+									{Key: "event.name", Value: &commonpb.AnyValue{Value: &commonpb.AnyValue_StringValue{StringValue: "agent.file.edited"}}},
+									{Key: "file.path", Value: &commonpb.AnyValue{Value: &commonpb.AnyValue_StringValue{StringValue: "auth/tokens.py"}}},
+								},
+							},
+						},
+					},
+				},
+			},
+		},
+	}
+
+	bodyBytes, err := proto.Marshal(logReq)
+	if err != nil {
+		t.Fatalf("marshal logs: %v", err)
+	}
+	resp, err := http.Post(srv.URL+"/v1/logs", "application/x-protobuf", bytes.NewReader(bodyBytes))
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("POST /v1/logs failed: err=%v resp=%v", err, resp)
+	}
+	resp.Body.Close()
+
+	runs, err := store.DiscoverRuns(sessionsDir)
+	if err != nil || len(runs) != 1 {
+		t.Fatalf("DiscoverRuns: got %d, err=%v", len(runs), err)
+	}
+
+	db, err := store.OpenRead(runs[0].DBPath)
+	if err != nil {
+		t.Fatalf("OpenRead: %v", err)
+	}
+	defer db.Close()
+
+	got, err := db.QueryLogsAfter(0, 10)
+	if err != nil || len(got) != 2 {
+		t.Fatalf("QueryLogsAfter: got %d (%+v), err=%v", len(got), got, err)
+	}
+	if got[0].EventName != "gen_ai.user.message" {
+		t.Fatalf("expected EventName=gen_ai.user.message, got %q", got[0].EventName)
+	}
+	if got[0].Body != `{"content":"fix the JWT bug"}` {
+		t.Fatalf("expected JSON body from KvlistValue, got %q", got[0].Body)
+	}
+	if got[1].EventName != "agent.file.edited" {
+		t.Fatalf("expected fallback EventName=agent.file.edited from event.name attr, got %q", got[1].EventName)
+	}
+}

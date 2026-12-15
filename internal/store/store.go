@@ -50,14 +50,16 @@ CREATE TABLE IF NOT EXISTS logs (
 	id           INTEGER PRIMARY KEY AUTOINCREMENT,
 	timestamp_ns INTEGER NOT NULL,
 	source       TEXT NOT NULL DEFAULT 'otlp',
+	event_name   TEXT NOT NULL DEFAULT '',
 	severity     TEXT NOT NULL DEFAULT '',
 	body         TEXT NOT NULL,
 	trace_id     TEXT NOT NULL DEFAULT '',
 	span_id      TEXT NOT NULL DEFAULT '',
 	attributes   TEXT NOT NULL DEFAULT '{}'
 );
-CREATE INDEX IF NOT EXISTS idx_logs_ts   ON logs(timestamp_ns);
-CREATE INDEX IF NOT EXISTS idx_logs_span ON logs(trace_id, span_id);
+CREATE INDEX IF NOT EXISTS idx_logs_ts         ON logs(timestamp_ns);
+CREATE INDEX IF NOT EXISTS idx_logs_span       ON logs(trace_id, span_id);
+CREATE INDEX IF NOT EXISTS idx_logs_event_name ON logs(event_name);
 
 CREATE TABLE IF NOT EXISTS process_events (
 	id           INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -175,11 +177,12 @@ type SpanEvent struct {
 	Attributes map[string]any `json:"attributes,omitempty"`
 }
 
-// LogRecord represents a single log entry stored in SQLite.
+// LogRecord represents a single log entry or OpenTelemetry log-based event stored in SQLite.
 type LogRecord struct {
 	ID          int64  `json:"id"`
 	TimestampNS int64  `json:"timestamp_ns"`
 	Source      string `json:"source"`
+	EventName   string `json:"event_name,omitempty"`
 	Severity    string `json:"severity,omitempty"`
 	Body        string `json:"body"`
 	TraceID     string `json:"trace_id,omitempty"`
@@ -490,8 +493,8 @@ func (d *DB) InsertLogs(records []LogRecord) error {
 		return err
 	}
 	stmt, err := tx.Prepare(`
-		INSERT INTO logs (timestamp_ns, source, severity, body, trace_id, span_id, attributes)
-		VALUES (?, ?, ?, ?, ?, ?, ?)
+		INSERT INTO logs (timestamp_ns, source, event_name, severity, body, trace_id, span_id, attributes)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?)
 	`)
 	if err != nil {
 		tx.Rollback()
@@ -505,7 +508,7 @@ func (d *DB) InsertLogs(records []LogRecord) error {
 			src = "otlp"
 		}
 		attrs := defaultJSON(r.Attributes, "{}")
-		if _, err := stmt.Exec(r.TimestampNS, src, r.Severity, r.Body, r.TraceID, r.SpanID, attrs); err != nil {
+		if _, err := stmt.Exec(r.TimestampNS, src, r.EventName, r.Severity, r.Body, r.TraceID, r.SpanID, attrs); err != nil {
 			tx.Rollback()
 			return err
 		}
@@ -594,7 +597,7 @@ func (d *DB) QueryLogsAfter(afterID int64, limit int) ([]LogRecord, error) {
 	defer d.mu.Unlock()
 
 	query := `
-		SELECT id, timestamp_ns, source, severity, body, trace_id, span_id, attributes
+		SELECT id, timestamp_ns, source, event_name, severity, body, trace_id, span_id, attributes
 		FROM logs
 		WHERE id > ?
 		ORDER BY id ASC`
@@ -614,7 +617,7 @@ func (d *DB) QueryLogsAfter(afterID int64, limit int) ([]LogRecord, error) {
 	for rows.Next() {
 		var r LogRecord
 		if err := rows.Scan(
-			&r.ID, &r.TimestampNS, &r.Source, &r.Severity, &r.Body, &r.TraceID, &r.SpanID, &r.Attributes,
+			&r.ID, &r.TimestampNS, &r.Source, &r.EventName, &r.Severity, &r.Body, &r.TraceID, &r.SpanID, &r.Attributes,
 		); err != nil {
 			return nil, err
 		}

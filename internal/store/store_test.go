@@ -70,6 +70,15 @@ func TestStoreLifecycleAndExport(t *testing.T) {
 			TraceID:     "t1",
 			SpanID:      "s2",
 		},
+		{
+			TimestampNS: 1_300_000_000,
+			Source:      "otlp",
+			EventName:   "agent.plan",
+			Severity:    "INFO",
+			Body:        `{"steps":["inspect auth/tokens.py"]}`,
+			TraceID:     "t1",
+			SpanID:      "s1",
+		},
 	}
 	if err := db.InsertLogs(logs); err != nil {
 		t.Fatalf("InsertLogs: %v", err)
@@ -85,7 +94,7 @@ func TestStoreLifecycleAndExport(t *testing.T) {
 	}
 
 	gotLogs, err := db.QueryLogsAfter(0, 10)
-	if err != nil || len(gotLogs) != 1 || gotLogs[0].Body != "AssertionError in test_auth.py" {
+	if err != nil || len(gotLogs) != 2 || gotLogs[0].Body != "AssertionError in test_auth.py" || gotLogs[1].EventName != "agent.plan" {
 		t.Fatalf("QueryLogsAfter: got %+v, err=%v", gotLogs, err)
 	}
 
@@ -103,7 +112,7 @@ func TestStoreLifecycleAndExport(t *testing.T) {
 	if summaries[0].Meta.SessionID != "fix-auth-bug" || summaries[0].Meta.RunID != "run-1" {
 		t.Fatalf("unexpected meta: %+v", summaries[0].Meta)
 	}
-	if summaries[0].SpanCount != 2 || summaries[0].ErrorCount != 1 || summaries[0].LogCount != 1 {
+	if summaries[0].SpanCount != 2 || summaries[0].ErrorCount != 1 || summaries[0].LogCount != 2 {
 		t.Fatalf("unexpected counts: %+v", summaries[0])
 	}
 
@@ -119,7 +128,16 @@ func TestStoreLifecycleAndExport(t *testing.T) {
 	if err := json.Unmarshal(buf.Bytes(), &parsed); err != nil {
 		t.Fatalf("invalid perfetto JSON: %v", err)
 	}
-	if len(parsed.TraceEvents) != 5 {
-		t.Fatalf("expected 5 perfetto events, got %d", len(parsed.TraceEvents))
+	if len(parsed.TraceEvents) != 6 {
+		t.Fatalf("expected 6 perfetto events, got %d", len(parsed.TraceEvents))
+	}
+	foundPlanEvent := false
+	for _, ev := range parsed.TraceEvents {
+		if ev.Name == "agent.plan" && ev.Cat == "event" && ev.Ph == "i" {
+			foundPlanEvent = true
+		}
+	}
+	if !foundPlanEvent {
+		t.Fatalf("expected Perfetto instant event for agent.plan, got %+v", parsed.TraceEvents)
 	}
 }

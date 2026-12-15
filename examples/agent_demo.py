@@ -74,6 +74,16 @@ def run_agent(session_id: str, delay_scale: float) -> None:
             body=body,
         )
 
+    def emit_event(event_name: str, body: dict | str, attributes: dict | None = None) -> None:
+        otel_logger.emit(
+            event_name=event_name,
+            timestamp=time.time_ns(),
+            severity_number=SeverityNumber.INFO,
+            severity_text="INFO",
+            body=body,
+            attributes=attributes or {},
+        )
+
     def pause(sec: float) -> None:
         time.sleep(sec * delay_scale)
 
@@ -83,6 +93,7 @@ def run_agent(session_id: str, delay_scale: float) -> None:
         "agent.task",
         attributes={"task.id": session_id, "repo": "acme/api"},
     ) as root:
+        emit_event("gen_ai.user.message", {"content": "Fix expired JWT refresh race condition"})
         log("Starting task: fix expired JWT refresh race condition")
         pause(0.4)
 
@@ -97,7 +108,7 @@ def run_agent(session_id: str, delay_scale: float) -> None:
         ) as sp:
             pause(0.8)
             sp.set_status(Status(StatusCode.OK))
-            log("Plan: inspect auth/tokens.py and reproduce with pytest")
+            emit_event("agent.plan", {"steps": ["inspect auth/tokens.py", "reproduce with pytest"]})
 
         with tracer.start_as_current_span(
             "tool.read_file",
@@ -134,6 +145,7 @@ def run_agent(session_id: str, delay_scale: float) -> None:
             attributes={"tool.name": "edit_file", "file.path": "auth/tokens.py", "diff.lines": 14},
         ) as sp:
             pause(0.3)
+            emit_event("agent.file.edited", {"path": "auth/tokens.py", "diff_lines": 14})
             sp.set_status(Status(StatusCode.OK))
 
         with tracer.start_as_current_span(

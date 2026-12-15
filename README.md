@@ -165,13 +165,13 @@ drifting run [--session ID] [--parent RUN_ID] [--prefix PFX] [--no-git] [--quiet
 drifting daemon [--otlp-addr 127.0.0.1:4318] [--session-timeout 2m] [--config PATH] [--log PATH]
 
 # Live-stream spans and logs (local or S3)
-drifting tail [--dir DIR] [--bucket BKT --prefix PFX] [--session ID] [--run ID] [--only all|spans|logs]
+drifting tail [--dir DIR] [--bucket BKT --prefix PFX] [--session ID] [--run ID] [--only all|spans|logs|events]
 
 # List runs with status, duration, lineage, size, and remote bucket (local or S3)
 drifting ls [dir|s3://...] [--dir DIR] [--remote] [--session ID]
 
 # Inspect a run in the terminal (by run ID, session, local .db path, or s3:// URI)
-drifting show <run_id|session/run|path|s3://...> | --session ID [--only all|spans|logs] [--artifact KEY]
+drifting show <run_id|session/run|path|s3://...> | --session ID [--only all|spans|logs|events] [--artifact KEY]
 
 # Export a run to Chrome Trace / Perfetto JSON (load at https://ui.perfetto.dev)
 drifting export <run_id|session/run|path|s3://...> [--format perfetto] [-o trace.json]
