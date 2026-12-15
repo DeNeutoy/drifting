@@ -110,6 +110,16 @@ func (m *Manager) SetUploader(u ObjectUploader) {
 	m.uploader = u
 }
 
+// Bucket returns the configured S3 bucket name, or empty in local-only mode.
+func (m *Manager) Bucket() string {
+	return m.bucket
+}
+
+// Endpoint returns the custom S3 endpoint URL, if configured (e.g. R2/MinIO).
+func (m *Manager) Endpoint() string {
+	return m.endpoint
+}
+
 // Start registers a SQLite database for live Litestream replication.
 // Live WAL frames stream to s3://<bucket>/<s3Prefix>/live/<dbFilename>.
 // On Stop, the DB is checkpointed and uploaded as a plain file to s3://<bucket>/<s3Prefix>/<dbFilename>.

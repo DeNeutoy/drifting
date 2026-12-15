@@ -107,7 +107,7 @@ func (r *Receiver) StartRun(threadID, runID, parentRunID, name, s3Prefix string)
 	r.mu.Unlock()
 
 	if prevToFinish != nil {
-		r.finalizeRun(prevToFinish)
+		r.finalizeRun(prevToFinish, "finished")
 	}
 
 	r.mu.Lock()
@@ -127,8 +127,46 @@ func (r *Receiver) StartRun(threadID, runID, parentRunID, name, s3Prefix string)
 	return run.meta, run.db.Path(), nil
 }
 
+// DBForRun returns the active store.DB handle for a currently open run, if any.
+func (r *Receiver) DBForRun(runID string) (*store.DB, bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	run, ok := r.byRun[runID]
+	if !ok {
+		return nil, false
+	}
+	return run.db, true
+}
+
+// UpdateRunMeta merges updated metadata fields (command, git info, exit code, etc.) into an active run.
+func (r *Receiver) UpdateRunMeta(runID string, fn func(*store.RunMeta)) error {
+	r.mu.Lock()
+	run, ok := r.byRun[runID]
+	if !ok {
+		r.mu.Unlock()
+		return fmt.Errorf("run %s not active", runID)
+	}
+	fn(&run.meta)
+	metaCopy := run.meta
+	db := run.db
+	r.mu.Unlock()
+
+	if err := db.SetRunInfo(metaCopy); err != nil {
+		return err
+	}
+	return store.WriteMeta(filepath.Dir(db.Path()), metaCopy)
+}
+
 // FinishRun finalizes a run by run_id (or by thread_id if no active run matches run_id directly).
 func (r *Receiver) FinishRun(runOrThreadID string) error {
+	return r.FinishRunWithStatus(runOrThreadID, "finished")
+}
+
+// FinishRunWithStatus finalizes a run with an explicit final status ("finished" or "failed").
+func (r *Receiver) FinishRunWithStatus(runOrThreadID, status string) error {
+	if status == "" {
+		status = "finished"
+	}
 	r.mu.Lock()
 	run, ok := r.byRun[runOrThreadID]
 	if !ok {
@@ -143,7 +181,7 @@ func (r *Receiver) FinishRun(runOrThreadID string) error {
 	r.mu.Unlock()
 
 	if ok {
-		r.finalizeRun(run)
+		r.finalizeRun(run, status)
 		return nil
 	}
 
@@ -166,7 +204,7 @@ func (r *Receiver) FinishAll() {
 	r.mu.Unlock()
 
 	for _, run := range runs {
-		r.finalizeRun(run)
+		r.finalizeRun(run, "finished")
 	}
 }
 
@@ -212,15 +250,18 @@ func (r *Receiver) ReapIdleOnce() {
 
 	for _, run := range expired {
 		log.Printf("otlp: session timeout (%s) reached for %s/%s, finalizing", r.sessionTimeout, run.threadID, run.runID)
-		r.finalizeRun(run)
+		r.finalizeRun(run, "finished")
 	}
 }
 
-func (r *Receiver) finalizeRun(run *activeRun) {
+func (r *Receiver) finalizeRun(run *activeRun, status string) {
+	if status == "" {
+		status = "finished"
+	}
 	now := r.nowFunc().UnixNano()
-	run.meta.Status = "finished"
+	run.meta.Status = status
 	run.meta.EndTimeNS = now
-	_ = run.db.UpdateStatus("finished", now)
+	_ = run.db.UpdateStatus(status, now)
 	_ = store.WriteMeta(filepath.Dir(run.db.Path()), run.meta)
 	_ = run.db.Close()
 
@@ -421,7 +462,7 @@ func (r *Receiver) resolveRun(threadID, explicitRunID, parentHint, serviceName, 
 
 	if expired != nil {
 		log.Printf("otlp: rolling over idle thread %s (previous run %s)", threadID, expired.runID)
-		r.finalizeRun(expired)
+		r.finalizeRun(expired, "finished")
 	}
 
 	r.mu.Lock()
@@ -459,6 +500,12 @@ func (r *Receiver) openNewRunLocked(threadID, runID, parentRunID, name, serviceN
 	}
 	s3Prefix := path.Join(basePrefix, threadID, runID)
 
+	var s3Bucket, s3Endpoint string
+	if r.replicator != nil {
+		s3Bucket = r.replicator.Bucket()
+		s3Endpoint = r.replicator.Endpoint()
+	}
+
 	now := r.nowFunc()
 	meta := store.RunMeta{
 		ThreadID:    threadID,
@@ -467,7 +514,9 @@ func (r *Receiver) openNewRunLocked(threadID, runID, parentRunID, name, serviceN
 		Name:        name,
 		ServiceName: serviceName,
 		Status:      "active",
+		S3Bucket:    s3Bucket,
 		S3Prefix:    s3Prefix,
+		S3Endpoint:  s3Endpoint,
 		StartTimeNS: now.UnixNano(),
 	}
 	if err := db.SetRunInfo(meta); err != nil {

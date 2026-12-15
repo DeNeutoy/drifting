@@ -17,10 +17,12 @@ A lightweight background daemon (`driftingd`) accepts standard OpenTelemetry tra
 - **Schema-agnostic replication core:** `driftingd`'s Unix socket + Litestream layer stays generic so any local SQLite database can still register and stream to S3.
 - **Terminal-first verification:** Live-tail spans and logs in the terminal (`drifting tail`), list runs (`drifting ls`), and export Perfetto JSON (`drifting export`).
 
-**v2 Roadmap (Deferred)**
-- `drifting wrap -- <cmd>` (subprocess wrapping, stdout/stderr tee, PID/CPU/RSS sampling, git state & start/end `git diff` capture, optional `fsnotify` file-change correlation).
+**v2 Implemented**
+- `drifting run -- <cmd>` (self-contained subprocess wrapper with ephemeral OTLP server, stdout/stderr tee, exit code capture, PID/CPU/RSS sampling in `process_events`, and start/end `git diff` capture in `artifacts`).
+
+**Future Roadmap**
+- Live filesystem mutation correlation (`fsnotify`) inside `drifting run`.
 - Web UI (`drifting serve` + Preact trace waterfall, correlated log viewer, diff viewer).
-- Binary `artifacts` table (screenshots, diffs, tool outputs) & `process_events` table.
 
 ---
 
@@ -39,9 +41,9 @@ A lightweight background daemon (`driftingd`) accepts standard OpenTelemetry tra
 OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:4318 uv run examples/agent_demo.py --thread fix-auth-bug
 
 # Explicit run bracketing / forking (optional)
-RUN_ID=$(./bin/drifting run start --thread fix-auth-bug --parent <prev_run_id>)
+RUN_ID=$(./bin/drifting start --thread fix-auth-bug --parent <prev_run_id>)
 OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:4318/s/$RUN_ID uv run examples/agent_demo.py
-./bin/drifting run finish "$RUN_ID"
+./bin/drifting finish "$RUN_ID"
 
 # Inspect & export afterwards
 ./bin/drifting ls

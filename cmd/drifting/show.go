@@ -1,0 +1,352 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/DeNeutoy/drifting/internal/config"
+	"github.com/DeNeutoy/drifting/internal/store"
+	"github.com/DeNeutoy/drifting/internal/syncer"
+)
+
+// resolveRunDB resolves a run ID, <thread>/<run>, local .db/directory path, or s3://... URI
+// to a readable local SQLite path, along with a display label and cleanup function.
+func resolveRunDB(ctx context.Context, sessionsDir, target, region, endpoint string) (localPath, displayPath string, cleanup func(), err error) {
+	cleanup = func() {}
+	if _, _, isS3 := syncer.ParseS3URI(target); isS3 {
+		cfg, _ := config.Load(config.DefaultConfigPath())
+		if region == "" {
+			region = cfg.Region
+		}
+		if endpoint == "" {
+			endpoint = cfg.Endpoint
+		}
+		p, clean, ferr := syncer.FetchS3DB(ctx, target, syncer.FetchOptions{
+			Region:   region,
+			Endpoint: endpoint,
+		})
+		if ferr != nil {
+			return "", "", cleanup, ferr
+		}
+		return p, target, clean, nil
+	}
+
+	p, err := store.FindRunDB(sessionsDir, target)
+	if err != nil {
+		return "", "", cleanup, err
+	}
+	return p, p, cleanup, nil
+}
+
+func runShow(args []string) error {
+	fs := flag.NewFlagSet("show", flag.ExitOnError)
+	dir := fs.String("dir", store.DefaultSessionsDir(), "sessions directory")
+	threadFilter := fs.String("thread", "", "select latest run in this thread when no target is given")
+	region := fs.String("region", "", "AWS region for s3:// URIs (default from config)")
+	endpoint := fs.String("endpoint", "", "custom S3 endpoint URL for s3:// URIs (R2/MinIO)")
+	only := fs.String("only", "all", "sections to show: all | spans | logs")
+	artifactKey := fs.String("artifact", "", "print raw contents of an artifact by key (e.g. git.diff.end)")
+	pos, err := parseFlagsAnywhere(fs, args)
+	if err != nil {
+		return err
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+
+	var dbPath, displayPath string
+	cleanup := func() {}
+	if len(pos) > 0 {
+		dbPath, displayPath, cleanup, err = resolveRunDB(ctx, *dir, pos[0], *region, *endpoint)
+		if err != nil {
+			return err
+		}
+	} else if *threadFilter != "" {
+		summaries, err := store.DiscoverRuns(*dir)
+		if err != nil {
+			return err
+		}
+		for _, s := range summaries {
+			if s.Meta.ThreadID == *threadFilter {
+				dbPath = s.DBPath
+				displayPath = s.DBPath
+				break
+			}
+		}
+		if dbPath == "" {
+			return fmt.Errorf("no runs found for thread %q in %s", *threadFilter, *dir)
+		}
+	} else {
+		return fmt.Errorf("usage: drifting show <run_id|thread/run|path|s3://...> (or --thread <id>)")
+	}
+	defer cleanup()
+
+	db, err := store.OpenRead(dbPath)
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+
+	if *artifactKey != "" {
+		art, err := db.ReadArtifact(*artifactKey)
+		if err != nil {
+			return fmt.Errorf("artifact %q not found in %s: %w", *artifactKey, displayPath, err)
+		}
+		_, err = os.Stdout.Write(art.Data)
+		if err == nil && len(art.Data) > 0 && art.Data[len(art.Data)-1] != '\n' {
+			_, err = os.Stdout.Write([]byte("\n"))
+		}
+		return err
+	}
+
+	return renderRunShow(os.Stdout, db, displayPath, *only)
+}
+
+func renderRunShow(w io.Writer, db *store.DB, displayPath, only string) error {
+	meta, err := db.ReadRunInfo()
+	if err != nil {
+		return err
+	}
+	spans, err := db.QueryAllSpans()
+	if err != nil {
+		return err
+	}
+	logs, err := db.QueryLogsAfter(0, 0)
+	if err != nil {
+		return err
+	}
+	procEvents, err := db.QueryProcessEvents()
+	if err != nil {
+		return err
+	}
+	artifacts, err := db.QueryArtifacts()
+	if err != nil {
+		return err
+	}
+
+	// Header summary
+	fmt.Fprintf(w, "Run:      %s/%s\n", meta.ThreadID, meta.RunID)
+	statusLine := meta.Status
+	if meta.ExitCode != nil {
+		statusLine = fmt.Sprintf("%s (exit=%d)", statusLine, *meta.ExitCode)
+	}
+	if meta.StartTimeNS > 0 && meta.EndTimeNS >= meta.StartTimeNS {
+		dur := time.Duration(meta.EndTimeNS - meta.StartTimeNS).Round(time.Millisecond)
+		statusLine += fmt.Sprintf("  duration=%s", dur)
+	}
+	fmt.Fprintf(w, "Status:   %s\n", statusLine)
+	if meta.StartTimeNS > 0 {
+		fmt.Fprintf(w, "Started:  %s\n", time.Unix(0, meta.StartTimeNS).Format("2006-01-02 15:04:05 MST"))
+	}
+	if meta.ParentRunID != "" {
+		fmt.Fprintf(w, "Parent:   %s\n", meta.ParentRunID)
+	}
+	if len(meta.Command) > 0 {
+		fmt.Fprintf(w, "Command:  %s\n", strings.Join(meta.Command, " "))
+	}
+	if meta.Cwd != "" {
+		fmt.Fprintf(w, "Cwd:      %s\n", meta.Cwd)
+	}
+	if meta.Hostname != "" || meta.OS != "" {
+		fmt.Fprintf(w, "Host:     %s (%s/%s)\n", meta.Hostname, meta.OS, meta.Arch)
+	}
+	if meta.GitBranch != "" || meta.GitSHA != "" {
+		dirty := ""
+		if meta.GitDirty {
+			dirty = " (dirty)"
+		}
+		fmt.Fprintf(w, "Git:      %s @ %s%s\n", meta.GitBranch, meta.GitSHA, dirty)
+	}
+	if peakRSSKB, peakCPU, samples := summarizeProcessStats(procEvents); samples > 0 {
+		fmt.Fprintf(w, "Process:  peak_rss=%.1fMB  peak_cpu=%.1f%%  samples=%d\n", float64(peakRSSKB)/1024.0, peakCPU, samples)
+	}
+	fmt.Fprintf(w, "DB:       %s\n", displayPath)
+	if remote := meta.RemoteURL(); remote != "" {
+		endpointSuffix := ""
+		if meta.S3Endpoint != "" {
+			endpointSuffix = fmt.Sprintf("  (endpoint=%s)", meta.S3Endpoint)
+		}
+		fmt.Fprintf(w, "Remote:   %s%s\n", remote, endpointSuffix)
+		fmt.Fprintf(w, "Live:     %s\n", meta.LiveRemoteURL())
+	} else if !strings.HasPrefix(displayPath, "s3://") {
+		fmt.Fprintln(w, "Remote:   local-only")
+	}
+
+	if only != "logs" {
+		fmt.Fprintf(w, "\nSpans (%d):\n", len(spans))
+		if len(spans) == 0 {
+			fmt.Fprintln(w, "  (none)")
+		} else {
+			printSpanTree(w, spans)
+		}
+	}
+
+	if only != "spans" {
+		sort.Slice(logs, func(i, j int) bool {
+			if logs[i].TimestampNS != logs[j].TimestampNS {
+				return logs[i].TimestampNS < logs[j].TimestampNS
+			}
+			return logs[i].ID < logs[j].ID
+		})
+		fmt.Fprintf(w, "\nLogs (%d):\n", len(logs))
+		if len(logs) == 0 {
+			fmt.Fprintln(w, "  (none)")
+		} else {
+			for _, rec := range logs {
+				ts := time.Unix(0, rec.TimestampNS).Format("15:04:05.000")
+				tag := formatLogTag(rec)
+				spanTag := ""
+				if rec.SpanID != "" {
+					sid := rec.SpanID
+					if len(sid) > 8 {
+						sid = sid[:8]
+					}
+					spanTag = fmt.Sprintf(" [span=%s]", sid)
+				}
+				fmt.Fprintf(w, "  %s  %-5s%s  %s\n", ts, tag, spanTag, rec.Body)
+			}
+		}
+	}
+
+	if len(artifacts) > 0 && only == "all" {
+		fmt.Fprintf(w, "\nArtifacts (%d):\n", len(artifacts))
+		for _, a := range artifacts {
+			fmt.Fprintf(w, "  %-20s  %-16s  %s\n", a.Key, a.MediaType, formatBytes(a.SizeBytes))
+		}
+		targetHint := meta.RunID
+		if strings.HasPrefix(displayPath, "s3://") {
+			targetHint = displayPath
+		}
+		fmt.Fprintf(w, "  (inspect with: drifting show %s --artifact <key>)\n", targetHint)
+	}
+
+	return nil
+}
+
+func printSpanTree(w io.Writer, spans []store.Span) {
+	byID := make(map[string]store.Span, len(spans))
+	children := make(map[string][]store.Span, len(spans))
+	for _, s := range spans {
+		byID[s.SpanID] = s
+	}
+	var roots []store.Span
+	for _, s := range spans {
+		if s.ParentSpanID != "" {
+			if _, ok := byID[s.ParentSpanID]; ok {
+				children[s.ParentSpanID] = append(children[s.ParentSpanID], s)
+				continue
+			}
+		}
+		roots = append(roots, s)
+	}
+
+	var walk func(s store.Span, depth int)
+	walk = func(s store.Span, depth int) {
+		indent := strings.Repeat("  ", depth)
+		marker := "OK "
+		if s.StatusCode == 2 {
+			marker = "ERR"
+		}
+		dur := time.Duration(s.DurationNS).Round(time.Millisecond)
+		if dur == 0 && s.DurationNS > 0 {
+			dur = time.Duration(s.DurationNS).Round(time.Microsecond)
+		}
+		attrs := compactAttributes(s.Attributes, 4)
+		extra := ""
+		if s.StatusMessage != "" {
+			extra += fmt.Sprintf("  msg=%q", s.StatusMessage)
+		}
+		if attrs != "" {
+			extra += "  " + attrs
+		}
+		fmt.Fprintf(w, "  %s%s  %-32s  %8s%s\n", indent, marker, s.Name, dur, extra)
+		for _, ch := range children[s.SpanID] {
+			walk(ch, depth+1)
+		}
+	}
+
+	for _, r := range roots {
+		walk(r, 0)
+	}
+}
+
+func compactAttributes(raw string, maxKeys int) string {
+	if raw == "" || raw == "{}" {
+		return ""
+	}
+	var m map[string]any
+	if err := json.Unmarshal([]byte(raw), &m); err != nil || len(m) == 0 {
+		return ""
+	}
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	if len(keys) > maxKeys {
+		keys = keys[:maxKeys]
+	}
+	parts := make([]string, 0, len(keys))
+	for _, k := range keys {
+		val := fmt.Sprintf("%v", m[k])
+		if len(val) > 40 {
+			val = val[:37] + "..."
+		}
+		parts = append(parts, fmt.Sprintf("%s=%s", k, val))
+	}
+	return strings.Join(parts, " ")
+}
+
+func formatLogTag(rec store.LogRecord) string {
+	switch rec.Source {
+	case "stdout":
+		return "OUT"
+	case "stderr":
+		return "ERR"
+	}
+	if rec.Severity != "" {
+		return strings.ToUpper(rec.Severity)
+	}
+	return "LOG"
+}
+
+func summarizeProcessStats(events []store.ProcessEvent) (peakRSSKB int64, peakCPU float64, samples int) {
+	for _, ev := range events {
+		if ev.Kind != "process.stats" {
+			continue
+		}
+		var payload struct {
+			RSSKB  int64   `json:"rss_kb"`
+			CPUPct float64 `json:"cpu_pct"`
+		}
+		if err := json.Unmarshal([]byte(ev.Data), &payload); err != nil {
+			continue
+		}
+		samples++
+		if payload.RSSKB > peakRSSKB {
+			peakRSSKB = payload.RSSKB
+		}
+		if payload.CPUPct > peakCPU {
+			peakCPU = payload.CPUPct
+		}
+	}
+	return peakRSSKB, peakCPU, samples
+}
+
+func formatBytes(n int64) string {
+	switch {
+	case n >= 1024*1024:
+		return fmt.Sprintf("%.1f MB", float64(n)/(1024*1024))
+	case n >= 1024:
+		return fmt.Sprintf("%.1f KB", float64(n)/1024)
+	default:
+		return fmt.Sprintf("%d B", n)
+	}
+}

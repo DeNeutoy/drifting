@@ -58,20 +58,93 @@ CREATE TABLE IF NOT EXISTS logs (
 );
 CREATE INDEX IF NOT EXISTS idx_logs_ts   ON logs(timestamp_ns);
 CREATE INDEX IF NOT EXISTS idx_logs_span ON logs(trace_id, span_id);
+
+CREATE TABLE IF NOT EXISTS process_events (
+	id           INTEGER PRIMARY KEY AUTOINCREMENT,
+	timestamp_ns INTEGER NOT NULL,
+	kind         TEXT NOT NULL,
+	data         TEXT NOT NULL DEFAULT '{}'
+);
+CREATE INDEX IF NOT EXISTS idx_proc_events_ts ON process_events(timestamp_ns);
+
+CREATE TABLE IF NOT EXISTS artifacts (
+	id           INTEGER PRIMARY KEY AUTOINCREMENT,
+	timestamp_ns INTEGER NOT NULL,
+	span_id      TEXT NOT NULL DEFAULT '',
+	key          TEXT NOT NULL,
+	media_type   TEXT NOT NULL,
+	data         BLOB NOT NULL,
+	metadata     TEXT NOT NULL DEFAULT '{}'
+);
+CREATE INDEX IF NOT EXISTS idx_artifacts_key ON artifacts(key);
 `
 
 // RunMeta holds metadata for a single execution run within a logical thread.
 // Layout: <sessions_dir>/<thread_id>/<run_id>/trace.db
 type RunMeta struct {
-	ThreadID    string `json:"thread_id"`
-	RunID       string `json:"run_id"`
-	ParentRunID string `json:"parent_run_id,omitempty"`
-	Name        string `json:"name,omitempty"`
-	ServiceName string `json:"service_name,omitempty"`
-	Status      string `json:"status"` // "active" | "finished"
-	S3Prefix    string `json:"s3_prefix,omitempty"`
-	StartTimeNS int64  `json:"start_time_ns"`
-	EndTimeNS   int64  `json:"end_time_ns,omitempty"`
+	ThreadID    string   `json:"thread_id"`
+	RunID       string   `json:"run_id"`
+	ParentRunID string   `json:"parent_run_id,omitempty"`
+	Name        string   `json:"name,omitempty"`
+	ServiceName string   `json:"service_name,omitempty"`
+	Status      string   `json:"status"` // "active" | "finished" | "failed"
+	S3Bucket    string   `json:"s3_bucket,omitempty"`
+	S3Prefix    string   `json:"s3_prefix,omitempty"`
+	S3Endpoint  string   `json:"s3_endpoint,omitempty"`
+	Command     []string `json:"command,omitempty"`
+	Cwd         string   `json:"cwd,omitempty"`
+	Hostname    string   `json:"hostname,omitempty"`
+	OS          string   `json:"os,omitempty"`
+	Arch        string   `json:"arch,omitempty"`
+	ExitCode    *int     `json:"exit_code,omitempty"`
+	GitBranch   string   `json:"git_branch,omitempty"`
+	GitSHA      string   `json:"git_sha,omitempty"`
+	GitDirty    bool     `json:"git_dirty,omitempty"`
+	StartTimeNS int64    `json:"start_time_ns"`
+	EndTimeNS   int64    `json:"end_time_ns,omitempty"`
+}
+
+// RemoteURL returns the finalized S3 object URI for trace.db, or empty if local-only.
+func (m RunMeta) RemoteURL() string {
+	if m.S3Bucket == "" {
+		return ""
+	}
+	prefix := strings.Trim(m.S3Prefix, "/")
+	if prefix == "" {
+		return fmt.Sprintf("s3://%s/trace.db", m.S3Bucket)
+	}
+	return fmt.Sprintf("s3://%s/%s/trace.db", m.S3Bucket, prefix)
+}
+
+// LiveRemoteURL returns the live Litestream WAL replica URI, or empty if local-only.
+func (m RunMeta) LiveRemoteURL() string {
+	if m.S3Bucket == "" {
+		return ""
+	}
+	prefix := strings.Trim(m.S3Prefix, "/")
+	if prefix == "" {
+		return fmt.Sprintf("s3://%s/live/trace.db", m.S3Bucket)
+	}
+	return fmt.Sprintf("s3://%s/%s/live/trace.db", m.S3Bucket, prefix)
+}
+
+// ProcessEvent records process lifecycle and resource samples (CPU/RSS).
+type ProcessEvent struct {
+	ID          int64  `json:"id"`
+	TimestampNS int64  `json:"timestamp_ns"`
+	Kind        string `json:"kind"` // "process.start" | "process.stats" | "process.exit"
+	Data        string `json:"data"` // JSON object
+}
+
+// Artifact records a binary or text payload attached to a run (e.g. git diffs).
+type Artifact struct {
+	ID          int64  `json:"id"`
+	TimestampNS int64  `json:"timestamp_ns"`
+	SpanID      string `json:"span_id,omitempty"`
+	Key         string `json:"key"`
+	MediaType   string `json:"media_type"`
+	Data        []byte `json:"data,omitempty"`
+	Metadata    string `json:"metadata"`
 }
 
 // Span represents a single OpenTelemetry span stored in SQLite.
@@ -262,8 +335,27 @@ func (d *DB) SetRunInfo(meta RunMeta) error {
 		"name":          meta.Name,
 		"service_name":  meta.ServiceName,
 		"status":        meta.Status,
+		"s3_bucket":     meta.S3Bucket,
 		"s3_prefix":     meta.S3Prefix,
+		"s3_endpoint":   meta.S3Endpoint,
+		"cwd":           meta.Cwd,
+		"hostname":      meta.Hostname,
+		"os":            meta.OS,
+		"arch":          meta.Arch,
+		"git_branch":    meta.GitBranch,
+		"git_sha":       meta.GitSHA,
 		"start_time_ns": strconv.FormatInt(meta.StartTimeNS, 10),
+	}
+	if len(meta.Command) > 0 {
+		if b, err := json.Marshal(meta.Command); err == nil {
+			kv["command"] = string(b)
+		}
+	}
+	if meta.ExitCode != nil {
+		kv["exit_code"] = strconv.Itoa(*meta.ExitCode)
+	}
+	if meta.GitDirty {
+		kv["git_dirty"] = "true"
 	}
 	if meta.EndTimeNS > 0 {
 		kv["end_time_ns"] = strconv.FormatInt(meta.EndTimeNS, 10)
@@ -281,7 +373,7 @@ func (d *DB) SetRunInfo(meta RunMeta) error {
 	defer stmt.Close()
 
 	for k, v := range kv {
-		if v == "" && (k == "parent_run_id" || k == "service_name" || k == "s3_prefix" || k == "name") {
+		if v == "" && k != "status" && k != "thread_id" && k != "run_id" {
 			continue
 		}
 		if _, err := stmt.Exec(k, v); err != nil {
@@ -290,6 +382,28 @@ func (d *DB) SetRunInfo(meta RunMeta) error {
 		}
 	}
 	return tx.Commit()
+}
+
+// InsertProcessEvent inserts a process lifecycle or resource sample event.
+func (d *DB) InsertProcessEvent(ev ProcessEvent) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	_, err := d.sql.Exec(
+		"INSERT INTO process_events (timestamp_ns, kind, data) VALUES (?, ?, ?)",
+		ev.TimestampNS, ev.Kind, defaultJSON(ev.Data, "{}"),
+	)
+	return err
+}
+
+// InsertArtifact stores a binary or text artifact in the run database.
+func (d *DB) InsertArtifact(a Artifact) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	_, err := d.sql.Exec(
+		"INSERT INTO artifacts (timestamp_ns, span_id, key, media_type, data, metadata) VALUES (?, ?, ?, ?, ?, ?)",
+		a.TimestampNS, a.SpanID, a.Key, a.MediaType, a.Data, defaultJSON(a.Metadata, "{}"),
+	)
+	return err
 }
 
 // UpdateStatus updates status and end_time_ns in session_info.
@@ -508,6 +622,94 @@ func (d *DB) QueryLogsAfter(afterID int64, limit int) ([]LogRecord, error) {
 	return out, rows.Err()
 }
 
+// QueryProcessEvents returns all process lifecycle/resource events ordered by timestamp ascending.
+func (d *DB) QueryProcessEvents() ([]ProcessEvent, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+
+	rows, err := d.sql.Query(`
+		SELECT id, timestamp_ns, kind, data
+		FROM process_events
+		ORDER BY timestamp_ns ASC, id ASC
+	`)
+	if err != nil {
+		if strings.Contains(err.Error(), "no such table") {
+			return nil, nil
+		}
+		return nil, err
+	}
+	defer rows.Close()
+
+	var out []ProcessEvent
+	for rows.Next() {
+		var ev ProcessEvent
+		if err := rows.Scan(&ev.ID, &ev.TimestampNS, &ev.Kind, &ev.Data); err != nil {
+			return nil, err
+		}
+		out = append(out, ev)
+	}
+	return out, rows.Err()
+}
+
+// ArtifactInfo summarizes an artifact without loading its full binary payload.
+type ArtifactInfo struct {
+	ID          int64  `json:"id"`
+	TimestampNS int64  `json:"timestamp_ns"`
+	SpanID      string `json:"span_id,omitempty"`
+	Key         string `json:"key"`
+	MediaType   string `json:"media_type"`
+	SizeBytes   int64  `json:"size_bytes"`
+	Metadata    string `json:"metadata"`
+}
+
+// QueryArtifacts returns metadata and sizes for all artifacts ordered by timestamp ascending.
+func (d *DB) QueryArtifacts() ([]ArtifactInfo, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+
+	rows, err := d.sql.Query(`
+		SELECT id, timestamp_ns, span_id, key, media_type, LENGTH(data), metadata
+		FROM artifacts
+		ORDER BY timestamp_ns ASC, id ASC
+	`)
+	if err != nil {
+		if strings.Contains(err.Error(), "no such table") {
+			return nil, nil
+		}
+		return nil, err
+	}
+	defer rows.Close()
+
+	var out []ArtifactInfo
+	for rows.Next() {
+		var a ArtifactInfo
+		if err := rows.Scan(&a.ID, &a.TimestampNS, &a.SpanID, &a.Key, &a.MediaType, &a.SizeBytes, &a.Metadata); err != nil {
+			return nil, err
+		}
+		out = append(out, a)
+	}
+	return out, rows.Err()
+}
+
+// ReadArtifact fetches the latest artifact matching key.
+func (d *DB) ReadArtifact(key string) (*Artifact, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+
+	var a Artifact
+	err := d.sql.QueryRow(`
+		SELECT id, timestamp_ns, span_id, key, media_type, data, metadata
+		FROM artifacts
+		WHERE key = ?
+		ORDER BY id DESC
+		LIMIT 1
+	`, key).Scan(&a.ID, &a.TimestampNS, &a.SpanID, &a.Key, &a.MediaType, &a.Data, &a.Metadata)
+	if err != nil {
+		return nil, err
+	}
+	return &a, nil
+}
+
 // ReadRunInfo loads RunMeta from the session_info table.
 func (d *DB) ReadRunInfo() (RunMeta, error) {
 	d.mu.Lock()
@@ -540,7 +742,24 @@ func (d *DB) ReadRunInfo() (RunMeta, error) {
 		Name:        info["name"],
 		ServiceName: info["service_name"],
 		Status:      info["status"],
+		S3Bucket:    info["s3_bucket"],
 		S3Prefix:    info["s3_prefix"],
+		S3Endpoint:  info["s3_endpoint"],
+		Cwd:         info["cwd"],
+		Hostname:    info["hostname"],
+		OS:          info["os"],
+		Arch:        info["arch"],
+		GitBranch:   info["git_branch"],
+		GitSHA:      info["git_sha"],
+		GitDirty:    info["git_dirty"] == "true",
+	}
+	if cmdJSON := info["command"]; cmdJSON != "" {
+		_ = json.Unmarshal([]byte(cmdJSON), &meta.Command)
+	}
+	if codeStr, ok := info["exit_code"]; ok && codeStr != "" {
+		if v, err := strconv.Atoi(codeStr); err == nil {
+			meta.ExitCode = &v
+		}
 	}
 	if v, err := strconv.ParseInt(info["start_time_ns"], 10, 64); err == nil {
 		meta.StartTimeNS = v

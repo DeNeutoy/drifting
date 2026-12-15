@@ -7,16 +7,16 @@ A local-first, S3-streamed flight recorder for OpenTelemetry traces and logs.
 Two workflows in one static Go binary (`drifting`) connected by SQLite + S3—no ingest server, Postgres, ClickHouse, or custom SDK required:
 
 ```
-OTel-Instrumented App / Agent               Viewer / Operator Terminal
+Producer (two modes)                        Viewer / Operator Terminal
 ┌──────────────────────────────┐            ┌──────────────────────────────┐
-│  Any OTel SDK                │            │  drifting tail / ls / export │
-│  (Python, TS, Go, Rust...)   │            │   ├─ S3 syncer               │
-│          │ OTLP/HTTP         │            │   │   ├─ live: Litestream    │
-│          ▼                   │            │   │   └─ done: plain .db GET │
-│  drifting daemon             │            │   ├─ live terminal stream    │
-│   ├─ OTLP/HTTP (:4318)       │            │   └─ Perfetto JSON exporter  │
-│   ├─ Unix socket control     │            └──────────────┬───────────────┘
-│   └─ Litestream replicator   │                           │ sync / download
+│  1. drifting run -- <cmd>    │            │  drifting tail / ls / export │
+│     ephemeral OTLP (:0) +    │            │   ├─ S3 syncer               │
+│     stdout/stderr + git diff │            │   │   ├─ live: Litestream    │
+│     + CPU/RSS + Litestream   │            │   │   └─ done: plain .db GET │
+│                              │            │   ├─ live terminal stream    │
+│  2. drifting daemon (:4318)  │            │   └─ Perfetto JSON exporter  │
+│     shared OTLP/HTTP +       │            └──────────────┬───────────────┘
+│     Unix socket + Litestream │                           │ sync / download
 │          │                   │                           ▼
 │          ▼                   │            ┌──────────────────────────────┐
 │  trace.db (SQLite WAL) ──────┼───────────►│  S3 / R2 / GCS               │

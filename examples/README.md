@@ -6,6 +6,21 @@ All examples use **standard `opentelemetry-sdk`** with zero custom `drifting` SD
 
 Simulates one agent debugging a failing test, emitting nested spans + correlated logs:
 
+**Option A — Zero-daemon one-liner (`drifting run`):**
+```bash
+# Automatically injects OTLP env vars, captures stdout/stderr, git diff, and CPU/RSS
+./bin/drifting run --thread fix-auth-bug -- uv run examples/agent_demo.py --thread fix-auth-bug
+
+# Inspect the recorded run in your terminal (by thread or explicit run ID)
+./bin/drifting show --thread fix-auth-bug
+
+# View the captured git diff, list all runs, or export to Perfetto (https://ui.perfetto.dev)
+./bin/drifting show --thread fix-auth-bug --artifact git.diff.end
+./bin/drifting ls
+./bin/drifting export <run_id> -o trace.json
+```
+
+**Option B — Long-lived daemon + live `drifting tail`:**
 ```bash
 # Terminal 1: start daemon
 ./bin/drifting daemon --session-timeout 15s

@@ -250,6 +250,12 @@ func (t *Tailer) formatSpan(label string, s store.Span) string {
 func (t *Tailer) formatLog(label string, r store.LogRecord) string {
 	ts := formatTimeNS(r.TimestampNS)
 	tag := t.colorize("33;1", "LOG ")
+	switch r.Source {
+	case "stdout":
+		tag = t.colorize("32;1", "OUT ")
+	case "stderr":
+		tag = t.colorize("31;1", "ERR ")
+	}
 	sev := strings.ToUpper(r.Severity)
 	if sev == "" {
 		sev = "INFO"
