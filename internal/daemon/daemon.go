@@ -191,45 +191,6 @@ func handleConnection(conn net.Conn, mgr *replicator.Manager, rec *otlp.Receiver
 
 	var resp daemonclient.Response
 	switch req.Action {
-	case "register":
-		if req.RunID == "" || req.DBPath == "" {
-			resp = daemonclient.Response{OK: false, Error: "run_id and db_path required"}
-		} else if err := mgr.Start(req.RunID, req.DBPath, req.S3Prefix); err != nil {
-			resp = daemonclient.Response{OK: false, Error: err.Error()}
-		} else {
-			log.Printf("Registered external DB %s (%s)", req.RunID, req.DBPath)
-			resp = daemonclient.Response{OK: true, RunID: req.RunID, DBPath: req.DBPath}
-		}
-
-	case "start_run", "start_session":
-		meta, dbPath, err := rec.StartRun(req.ThreadID, req.RunID, req.ParentRunID, req.Name, req.S3Prefix)
-		if err != nil {
-			resp = daemonclient.Response{OK: false, Error: err.Error()}
-		} else {
-			resp = daemonclient.Response{
-				OK:          true,
-				ThreadID:    meta.ThreadID,
-				RunID:       meta.RunID,
-				ParentRunID: meta.ParentRunID,
-				DBPath:      dbPath,
-				OTLPAddr:    cfg.OTLPAddr,
-			}
-		}
-
-	case "finish":
-		target := req.RunID
-		if target == "" {
-			target = req.ThreadID
-		}
-		if target == "" {
-			resp = daemonclient.Response{OK: false, Error: "run_id or thread_id required"}
-		} else if err := rec.FinishRun(target); err != nil {
-			resp = daemonclient.Response{OK: false, Error: err.Error()}
-		} else {
-			log.Printf("Finished run %s", target)
-			resp = daemonclient.Response{OK: true, RunID: target}
-		}
-
 	case "ping":
 		resp = daemonclient.Response{
 			OK:             true,

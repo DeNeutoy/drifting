@@ -180,6 +180,7 @@ def main() -> None:
             SELECT
                 thread_id,
                 run_id,
+                trace_id,
                 json_extract_string(attributes, '$."eval.model"') AS model,
                 CAST(json_extract(attributes, '$."eval.passed"') AS BOOLEAN) AS passed,
                 duration_ns / 1e6 AS task_ms
@@ -190,13 +191,14 @@ def main() -> None:
             SELECT
                 thread_id,
                 run_id,
+                trace_id,
                 COUNT(*) AS llm_calls,
                 SUM(CAST(json_extract(attributes, '$."gen_ai.usage.input_tokens"') AS BIGINT)) AS in_tokens,
                 SUM(CAST(json_extract(attributes, '$."gen_ai.usage.output_tokens"') AS BIGINT)) AS out_tokens,
                 SUM(CAST(json_extract(attributes, '$."gen_ai.usage.cost_usd"') AS DOUBLE)) AS cost_usd
             FROM all_spans
             WHERE name = 'llm.completion'
-            GROUP BY 1, 2
+            GROUP BY 1, 2, 3
         )
         SELECT
             t.model,
@@ -208,7 +210,7 @@ def main() -> None:
             SUM(l.in_tokens + l.out_tokens) AS total_tokens,
             ROUND(SUM(l.cost_usd), 5) AS total_cost_usd
         FROM tasks t
-        LEFT JOIN llm l USING (thread_id, run_id)
+        LEFT JOIN llm l USING (thread_id, run_id, trace_id)
         GROUP BY t.model
         ORDER BY pass_pct DESC, total_cost_usd ASC
         """,

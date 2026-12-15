@@ -7,36 +7,29 @@
 # ///
 """Multi-task coding-agent evaluation harness emitting standard OTLP traces + logs.
 
-Runs 4 realistic coding tasks across 2 models (8 total runs), grouping runs by
-task thread (`eval-<task>`) so each (task, model) execution becomes its own
-self-contained `trace.db` streamed live to S3 (or stored locally).
+Runs 4 realistic coding tasks across 2 models using only standard opentelemetry-sdk
+(zero custom drifting SDK or socket calls). Works with both Drifting modes:
 
-After running this suite, analyze all runs together with DuckDB:
+  1) Wrapped single run (`drifting run` — all 8 tasks in one trace.db + stdout/git/CPU):
+       ./bin/drifting run --thread eval-suite -- uv run examples/eval_suite.py
+
+  2) Pure OTLP daemon (`drifting daemon` — 8 separate trace.db runs grouped by eval-<task> thread):
+       ./bin/drifting daemon --session-timeout 10s
+       OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:4318 uv run examples/eval_suite.py
+
+Analyze results afterwards with DuckDB:
     uv run examples/query_duckdb.py
     # or directly from S3:
     uv run examples/query_duckdb.py --s3 s3://my-bucket/sessions
-
-Usage:
-    # Terminal 1: start drifting daemon
-    ./bin/drifting daemon
-
-    # Terminal 2 (optional): live-tail the eval suite
-    ./bin/drifting tail
-
-    # Terminal 3: run the eval suite
-    OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:4318 uv run examples/eval_suite.py
 """
 
 from __future__ import annotations
 
 import argparse
-import json
 import os
 import random
-import socket
 import time
 from dataclasses import dataclass
-from pathlib import Path
 
 from opentelemetry import logs, trace
 from opentelemetry.exporter.otlp.proto.http.log_exporter import OTLPLogExporter
@@ -126,22 +119,6 @@ TASKS: list[EvalTask] = [
 ]
 
 
-def finish_run_via_socket(run_id: str) -> None:
-    """Best-effort finalize over drifting daemon Unix socket so trace.db compacts & uploads immediately."""
-    base = Path(os.environ.get("DRIFTING_DIR", Path.home() / ".drifting"))
-    sock_path = base / "driftingd.sock"
-    if not sock_path.exists():
-        return
-    try:
-        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
-            s.settimeout(5.0)
-            s.connect(str(sock_path))
-            s.sendall((json.dumps({"action": "finish", "run_id": run_id}) + "\n").encode())
-            s.recv(4096)
-    except OSError:
-        pass
-
-
 def run_single_eval(
     base_endpoint: str,
     task: EvalTask,
@@ -151,11 +128,16 @@ def run_single_eval(
 ) -> tuple[str, bool]:
     thread_id = f"eval-{task.id}"
     ts = time.strftime("%Y%m%d-%H%M%S", time.gmtime())
-    run_id = f"{ts}-{model.name}-{rng.randrange(0x1000, 0xFFFF):04x}"
+    run_id = os.environ.get("DRIFTING_RUN_ID") or f"{ts}-{model.name}-{rng.randrange(0x1000, 0xFFFF):04x}"
 
-    headers = {"X-Drifting-Run": run_id}
-    traces_url = f"{base_endpoint.rstrip('/')}/t/{thread_id}/v1/traces"
-    logs_url = f"{base_endpoint.rstrip('/')}/t/{thread_id}/v1/logs"
+    # Pure standard OTLP/HTTP paths — works with both `drifting daemon` (http://127.0.0.1:4318)
+    # and `drifting run` (http://127.0.0.1:<port>/s/<run_id>).
+    # In daemon mode, `gen_ai.conversation.id` routes to thread `eval-<task>` and `X-Drifting-Run`
+    # separates each (task, model) into its own trace.db. Under `drifting run`, the `/s/<run_id>`
+    # route pins all tasks into the single wrapped run alongside stdout/stderr, git diffs, and RSS/CPU.
+    headers = {} if os.environ.get("DRIFTING_RUN_ID") else {"X-Drifting-Run": run_id}
+    traces_url = f"{base_endpoint.rstrip('/')}/v1/traces"
+    logs_url = f"{base_endpoint.rstrip('/')}/v1/logs"
 
     resource = Resource.create({
         "service.name": "eval-harness",
@@ -296,7 +278,6 @@ def run_single_eval(
 
     tp.shutdown()
     lp.shutdown()
-    finish_run_via_socket(run_id)
     return run_id, passed
 
 

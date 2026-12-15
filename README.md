@@ -95,7 +95,15 @@ OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:4318 uv run examples/agent_demo.py 
 
 ## Streaming to S3 (or R2 / MinIO)
 
-Create `~/.drifting/config.yaml` (standard AWS SDK credentials from `~/.aws` or environment variables are used automatically):
+Run the interactive setup wizard (writes `~/.drifting/config.yaml`; standard AWS SDK credentials from `~/.aws` or environment variables are used automatically):
+
+```bash
+drifting config
+# or non-interactively:
+drifting config --bucket my-drifting-bucket --region us-east-1 --prefix sessions
+```
+
+Or create `~/.drifting/config.yaml` manually:
 
 ```yaml
 storage:
@@ -167,6 +175,9 @@ drifting show <run_id|thread/run|path|s3://...> | --thread ID [--only all|spans|
 
 # Export a run to Chrome Trace / Perfetto JSON (load at https://ui.perfetto.dev)
 drifting export <run_id|thread/run|path|s3://...> [--format perfetto] [-o trace.json]
+
+# Configure ~/.drifting/config.yaml interactively or inspect effective settings
+drifting config [--show] [--bucket BKT --region REG --prefix PFX] [--local]
 
 # Check daemon status / version
 drifting ping

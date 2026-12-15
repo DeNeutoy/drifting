@@ -34,13 +34,85 @@ func DefaultConfigPath() string {
 	return filepath.Join(store.DefaultBaseDir(), "config.yaml")
 }
 
-// Load reads config from YAML file (if present) and applies environment variable overrides.
-func Load(path string) (*Config, error) {
+// LoadFile reads config from YAML file (if present) without applying env overrides.
+func LoadFile(path string) (*Config, error) {
 	cfg := DefaultConfig()
 
 	if data, err := os.ReadFile(path); err == nil {
 		parseSimpleYAML(string(data), cfg)
 	} else if !os.IsNotExist(err) {
+		return nil, err
+	}
+
+	cfg.Prefix = strings.Trim(cfg.Prefix, "/")
+	if cfg.Prefix == "" {
+		cfg.Prefix = "sessions"
+	}
+	return cfg, nil
+}
+
+// FormatYAML renders cfg as a clean, human-readable config.yaml document.
+func FormatYAML(cfg *Config) string {
+	var b strings.Builder
+	if cfg.Bucket != "" {
+		storageType := cfg.StorageType
+		if storageType == "" {
+			storageType = "s3"
+		}
+		prefix := strings.Trim(cfg.Prefix, "/")
+		if prefix == "" {
+			prefix = "sessions"
+		}
+		b.WriteString("storage:\n")
+		b.WriteString("  type: " + storageType + "\n")
+		b.WriteString("  bucket: " + cfg.Bucket + "\n")
+		if cfg.Region != "" {
+			b.WriteString("  region: " + cfg.Region + "\n")
+		}
+		b.WriteString("  prefix: " + prefix + "\n")
+		if cfg.Endpoint != "" {
+			b.WriteString("  endpoint: " + cfg.Endpoint + "\n")
+		}
+	} else {
+		b.WriteString("# Local-only mode (run `drifting config` to add an S3 bucket)\n")
+	}
+
+	if cfg.OTLPAddr != "" {
+		b.WriteString("otlp_addr: " + cfg.OTLPAddr + "\n")
+	}
+	if cfg.SessionTimeout > 0 {
+		b.WriteString("session_timeout: " + formatDuration(cfg.SessionTimeout) + "\n")
+	}
+	return b.String()
+}
+
+// Save writes cfg to path atomically, creating parent directories if needed.
+func Save(path string, cfg *Config) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+		return err
+	}
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, []byte(FormatYAML(cfg)), 0644); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
+}
+
+func formatDuration(d time.Duration) string {
+	s := d.String()
+	if strings.HasSuffix(s, "m0s") {
+		return strings.TrimSuffix(s, "0s")
+	}
+	if strings.HasSuffix(s, "h0m0s") {
+		return strings.TrimSuffix(s, "0m0s")
+	}
+	return s
+}
+
+// Load reads config from YAML file (if present) and applies environment variable overrides.
+func Load(path string) (*Config, error) {
+	cfg, err := LoadFile(path)
+	if err != nil {
 		return nil, err
 	}
 

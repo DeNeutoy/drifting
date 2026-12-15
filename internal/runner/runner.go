@@ -409,46 +409,80 @@ type gitSnapshot struct {
 }
 
 func captureGit(cwd string) gitSnapshot {
-	runGit := func(args ...string) (string, bool) {
-		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-		defer cancel()
-		cmd := exec.CommandContext(ctx, "git", args...)
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+
+	var (
+		wg        sync.WaitGroup
+		statusOut []byte
+		statusErr error
+		diffOut   []byte
+		diffErr   error
+	)
+
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		cmd := exec.CommandContext(ctx, "git", "status", "--porcelain=v2", "--branch")
 		cmd.Dir = cwd
-		out, err := cmd.Output()
-		if err != nil {
-			return "", false
-		}
-		return strings.TrimSpace(string(out)), true
-	}
-
-	sha, ok := runGit("rev-parse", "--short=12", "HEAD")
-	if !ok {
-		return gitSnapshot{}
-	}
-	branch, _ := runGit("rev-parse", "--abbrev-ref", "HEAD")
-	status, _ := runGit("status", "--porcelain")
-	dirty := status != ""
-
-	var diff []byte
-	if dirty {
-		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-		defer cancel()
+		statusOut, statusErr = cmd.Output()
+	}()
+	go func() {
+		defer wg.Done()
 		cmd := exec.CommandContext(ctx, "git", "diff", "HEAD")
 		cmd.Dir = cwd
-		if out, err := cmd.Output(); err == nil && len(out) > 0 {
-			if len(out) > maxDiffBytes {
-				out = append(bytes.Clone(out[:maxDiffBytes]), []byte("\n... [truncated at 2 MiB]\n")...)
-			}
-			diff = out
-		}
+		diffOut, diffErr = cmd.Output()
+	}()
+	wg.Wait()
+
+	if statusErr != nil {
+		return gitSnapshot{}
 	}
 
-	return gitSnapshot{
-		Branch: branch,
-		SHA:    sha,
-		Dirty:  dirty,
-		Diff:   diff,
+	snap := parseGitStatusV2(string(statusOut))
+	if snap.SHA == "" {
+		return gitSnapshot{}
 	}
+	if diffErr == nil && len(diffOut) > 0 {
+		if len(diffOut) > maxDiffBytes {
+			diffOut = append(bytes.Clone(diffOut[:maxDiffBytes]), []byte("\n... [truncated at 2 MiB]\n")...)
+		}
+		snap.Diff = diffOut
+		snap.Dirty = true
+	}
+	return snap
+}
+
+func parseGitStatusV2(out string) gitSnapshot {
+	var snap gitSnapshot
+	for _, line := range strings.Split(out, "\n") {
+		if line == "" {
+			continue
+		}
+		if strings.HasPrefix(line, "# branch.oid ") {
+			oid := strings.TrimSpace(strings.TrimPrefix(line, "# branch.oid "))
+			if oid != "" && oid != "(initial)" {
+				if len(oid) > 12 {
+					oid = oid[:12]
+				}
+				snap.SHA = oid
+			}
+			continue
+		}
+		if strings.HasPrefix(line, "# branch.head ") {
+			head := strings.TrimSpace(strings.TrimPrefix(line, "# branch.head "))
+			if head == "(detached)" {
+				snap.Branch = "HEAD"
+			} else {
+				snap.Branch = head
+			}
+			continue
+		}
+		if !strings.HasPrefix(line, "#") {
+			snap.Dirty = true
+		}
+	}
+	return snap
 }
 
 func defaultThreadFromCommand(argv []string) string {

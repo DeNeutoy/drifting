@@ -110,3 +110,29 @@ func TestExecutePropagatesNonZeroExitAndFailedStatus(t *testing.T) {
 		t.Fatalf("expected failed status and exit_code=42, got %+v", meta)
 	}
 }
+
+func TestParseGitStatusV2(t *testing.T) {
+	dirty := parseGitStatusV2(`# branch.oid 94557b53944a327cb9145629c3fb1fd4da2f4efb
+# branch.head main
+# branch.upstream origin/main
+1 M. N... 100644 100644 100644 abc def README.md
+`)
+	if dirty.SHA != "94557b53944a" || dirty.Branch != "main" || !dirty.Dirty {
+		t.Fatalf("unexpected dirty parse: %+v", dirty)
+	}
+
+	clean := parseGitStatusV2(`# branch.oid 1234567890abcdef1234567890abcdef12345678
+# branch.head (detached)
+`)
+	if clean.SHA != "1234567890ab" || clean.Branch != "HEAD" || clean.Dirty {
+		t.Fatalf("unexpected clean detached parse: %+v", clean)
+	}
+
+	unborn := parseGitStatusV2(`# branch.oid (initial)
+# branch.head main
+? newfile.txt
+`)
+	if unborn.SHA != "" || unborn.Branch != "main" || !unborn.Dirty {
+		t.Fatalf("unexpected unborn parse: %+v", unborn)
+	}
+}

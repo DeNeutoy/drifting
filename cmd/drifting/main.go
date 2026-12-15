@@ -53,6 +53,8 @@ func main() {
 		err = runShow(args)
 	case "export":
 		err = runExport(args)
+	case "config":
+		err = runConfig(args)
 	case "ping":
 		err = runPing(args)
 	case "version", "-v", "--version":
@@ -83,6 +85,7 @@ Usage:
   drifting ls      [--dir DIR] [--thread ID]
   drifting show    <run_id|thread/run|path|s3://...> | --thread ID [--only all|spans|logs] [--artifact KEY]
   drifting export  <run_id|thread/run|path|s3://...> [--format perfetto] [-o trace.json]
+  drifting config  [--show] [--bucket BKT --region REG] [--local]
   drifting ping    [--socket PATH]
   drifting version`)
 }
