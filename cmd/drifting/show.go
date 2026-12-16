@@ -48,6 +48,10 @@ func resolveRunDB(ctx context.Context, sessionsDir, target, region, endpoint str
 
 func runShow(args []string) error {
 	fs := flag.NewFlagSet("show", flag.ExitOnError)
+	setSubcommandUsage(fs,
+		"drifting show [OPTIONS] [RUN_ID|SESSION/RUN|PATH|s3://...]",
+		"Inspect a run's metadata, span tree, logs, events, sub-agents, and artifacts",
+	)
 	dir := fs.String("dir", store.DefaultSessionsDir(), "sessions directory")
 	sessionFilter := fs.String("session", "", "select latest run in this session when no target is given")
 	region := fs.String("region", "", "AWS region for s3:// URIs (default from config)")

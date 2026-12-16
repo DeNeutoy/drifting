@@ -20,6 +20,10 @@ func runConfigure(args []string) error {
 	}
 
 	fs := flag.NewFlagSet("configure", flag.ExitOnError)
+	setSubcommandUsage(fs,
+		"drifting configure [show] [OPTIONS]",
+		"Configure ~/.drifting/config.yaml interactively or inspect effective settings",
+	)
 	cfgPath := fs.String("path", config.DefaultConfigPath(), "path to config.yaml")
 	show := fs.Bool("show", false, "print current effective configuration and exit")
 	localOnly := fs.Bool("local", false, "configure local-only mode (clears S3 bucket)")

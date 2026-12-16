@@ -27,6 +27,37 @@ import (
 // Run starts the drifting background daemon (OTLP/HTTP receiver + Unix control socket + Litestream replicator).
 func Run(args []string, version string) error {
 	fs := flag.NewFlagSet("daemon", flag.ExitOnError)
+	fs.Usage = func() {
+		w := fs.Output()
+		fmt.Fprintln(w, "\nUsage:  drifting daemon [OPTIONS]\n\nStart the background OTLP/HTTP + Litestream collector daemon\n\nOptions:")
+		type row struct{ left, right string }
+		var rows []row
+		maxLeft := 0
+		fs.VisitAll(func(f *flag.Flag) {
+			typeName, desc := flag.UnquoteUsage(f)
+			left := "      --" + f.Name
+			if typeName != "" {
+				left += " " + typeName
+			}
+			if len(left) > maxLeft {
+				maxLeft = len(left)
+			}
+			if desc != "" {
+				desc = strings.ToUpper(desc[:1]) + desc[1:]
+			}
+			if f.DefValue != "" && f.DefValue != "false" && f.DefValue != "0" && f.DefValue != "0s" {
+				if typeName == "string" {
+					desc += fmt.Sprintf(" (default %q)", f.DefValue)
+				} else {
+					desc += fmt.Sprintf(" (default %s)", f.DefValue)
+				}
+			}
+			rows = append(rows, row{left, desc})
+		})
+		for _, r := range rows {
+			fmt.Fprintf(w, "%s%s%s\n", r.left, strings.Repeat(" ", maxLeft-len(r.left)+3), r.right)
+		}
+	}
 	configPath := fs.String("config", config.DefaultConfigPath(), "path to config.yaml")
 	socketPath := fs.String("socket", daemonclient.DefaultSocketPath(), "path to unix control socket")
 	sessionsDir := fs.String("sessions-dir", store.DefaultSessionsDir(), "directory for session SQLite databases")

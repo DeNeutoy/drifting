@@ -28,12 +28,18 @@ var version = "dev"
 
 func main() {
 	if len(os.Args) < 2 {
-		printUsage()
-		os.Exit(1)
+		printRootUsage(os.Stdout)
+		return
 	}
 
 	cmd := os.Args[1]
 	args := os.Args[2:]
+
+	// Support `drifting help <command>` just like `docker help <command>`.
+	if cmd == "help" && len(args) > 0 {
+		cmd = args[0]
+		args = []string{"--help"}
+	}
 
 	var err error
 	switch cmd {
@@ -62,11 +68,10 @@ func main() {
 		fmt.Printf("drifting %s\n", version)
 		return
 	case "-h", "--help", "help":
-		printUsage()
+		printRootUsage(os.Stdout)
 		return
 	default:
-		fmt.Fprintf(os.Stderr, "Unknown command: %s\n\n", cmd)
-		printUsage()
+		fmt.Fprintf(os.Stderr, "drifting: '%s' is not a drifting command.\nSee 'drifting --help'\n", cmd)
 		os.Exit(1)
 	}
 
@@ -76,23 +81,12 @@ func main() {
 	}
 }
 
-func printUsage() {
-	fmt.Fprintln(os.Stderr, `drifting — local-first, S3-streamed OTLP trace & log flight recorder
-
-Usage:
-  drifting run        [--session ID] [--parent RUN_ID] [--prefix PFX] [--no-git] [--quiet] -- <cmd...>
-  drifting daemon     [--otlp-addr 127.0.0.1:4318] [--session-timeout 2m] [--config PATH]
-  drifting tail       [--dir DIR] [--bucket BKT --prefix PFX] [--session ID] [--run ID] [--only all|spans|logs|events]
-  drifting ls         [dir|s3://...] [--dir DIR] [--remote] [--session ID]
-  drifting show       <run_id|session/run|path|s3://...> | --session ID [--only all|spans|logs|events] [--artifact KEY]
-  drifting export     <run_id|session/run|path|s3://...> [--format perfetto] [-o trace.json]
-  drifting configure  [--show] [--bucket BKT --region REG] [--local]
-  drifting ping       [--socket PATH]
-  drifting version`)
-}
-
 func runCommand(args []string) (int, error) {
 	fs := flag.NewFlagSet("run", flag.ExitOnError)
+	setSubcommandUsage(fs,
+		"drifting run [OPTIONS] -- COMMAND [ARG...]",
+		"Run a command wrapped with ephemeral OTLP, stdout/stderr, git diffs, and CPU/RSS capture",
+	)
 	sessionID := fs.String("session", "", "logical session ID (default: inherited or command basename)")
 	runID := fs.String("id", "", "optional explicit run ID")
 	parentID := fs.String("parent", "", "optional parent run ID (or 'none' to disable auto-linking)")
@@ -151,6 +145,10 @@ func runCommand(args []string) (int, error) {
 
 func runTail(args []string) error {
 	fs := flag.NewFlagSet("tail", flag.ExitOnError)
+	setSubcommandUsage(fs,
+		"drifting tail [OPTIONS]",
+		"Live-stream spans, logs, and events (local or streaming live from S3)",
+	)
 	dir := fs.String("dir", "", "local sessions directory (default ~/.drifting/sessions, or cache dir with --bucket)")
 	bucket := fs.String("bucket", "", "S3 bucket to live-sync from")
 	region := fs.String("region", "", "AWS region for S3 bucket")
@@ -222,6 +220,10 @@ func runTail(args []string) error {
 
 func runLS(args []string) error {
 	fs := flag.NewFlagSet("ls", flag.ExitOnError)
+	setSubcommandUsage(fs,
+		"drifting ls [OPTIONS] [DIR|s3://BUCKET/PREFIX]",
+		"List local or remote S3 runs",
+	)
 	dir := fs.String("dir", store.DefaultSessionsDir(), "local sessions directory or s3://bucket/prefix URI")
 	sessionFilter := fs.String("session", "", "filter by session ID")
 	remote := fs.Bool("remote", false, "list runs from configured S3 bucket")
@@ -350,6 +352,10 @@ func renderLSTable(summaries []store.RunSummary) error {
 
 func runExport(args []string) error {
 	fs := flag.NewFlagSet("export", flag.ExitOnError)
+	setSubcommandUsage(fs,
+		"drifting export [OPTIONS] RUN_ID|SESSION/RUN|PATH|s3://...",
+		"Export a run to Chrome Trace / Perfetto JSON",
+	)
 	dir := fs.String("dir", store.DefaultSessionsDir(), "sessions directory")
 	region := fs.String("region", "", "AWS region for s3:// URIs (default from config)")
 	endpoint := fs.String("endpoint", "", "custom S3 endpoint URL for s3:// URIs (R2/MinIO)")
@@ -403,6 +409,10 @@ func runExport(args []string) error {
 
 func runPing(args []string) error {
 	fs := flag.NewFlagSet("ping", flag.ExitOnError)
+	setSubcommandUsage(fs,
+		"drifting ping [OPTIONS]",
+		"Check running daemon status and active run count",
+	)
 	sock := fs.String("socket", daemonclient.DefaultSocketPath(), "drifting daemon socket path")
 	_ = fs.Parse(args)
 
