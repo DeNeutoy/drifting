@@ -122,10 +122,10 @@ func runShow(args []string) error {
 		return err
 	}
 
-	return renderRunShow(os.Stdout, db, displayPath, *only)
+	return renderRunShow(ctx, os.Stdout, db, displayPath, *only, *region, *endpoint)
 }
 
-func renderRunShow(w io.Writer, db *store.DB, displayPath, only string) error {
+func renderRunShow(ctx context.Context, w io.Writer, db *store.DB, displayPath, only, region, endpoint string) error {
 	meta, err := db.ReadRunInfo()
 	if err != nil {
 		return err
@@ -272,9 +272,39 @@ func renderRunShow(w io.Writer, db *store.DB, displayPath, only string) error {
 		}
 	}
 
-	if !strings.HasPrefix(displayPath, "s3://") && only == "all" {
-		sessionDir := filepath.Dir(filepath.Dir(displayPath))
-		if children := store.ChildRuns(sessionDir, meta.RunID); len(children) > 0 {
+	if only == "all" {
+		var children []store.RunSummary
+		isRemote := strings.HasPrefix(displayPath, "s3://")
+		if isRemote {
+			if bkt, basePfx, sessID, ok := syncer.ParseS3SessionBase(displayPath); ok {
+				if meta.SessionID != "" {
+					sessID = meta.SessionID
+				}
+				cfg, _ := config.Load(config.DefaultConfigPath())
+				rgn := region
+				if rgn == "" {
+					rgn = cfg.Region
+				}
+				ep := endpoint
+				if ep == "" {
+					ep = cfg.Endpoint
+				}
+				listCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+				children, _ = syncer.ListRemoteChildRuns(listCtx, syncer.ListOptions{
+					Bucket:        bkt,
+					Region:        rgn,
+					Prefix:        basePfx,
+					Endpoint:      ep,
+					SessionFilter: sessID,
+				}, meta.RunID)
+				cancel()
+			}
+		} else {
+			sessionDir := filepath.Dir(filepath.Dir(displayPath))
+			children = store.ChildRuns(sessionDir, meta.RunID)
+		}
+
+		if len(children) > 0 {
 			fmt.Fprintf(w, "\nSub-agents (%d):\n", len(children))
 			for _, ch := range children {
 				st := ch.Meta.Status
@@ -292,7 +322,11 @@ func renderRunShow(w io.Writer, db *store.DB, displayPath, only string) error {
 				if len(label) > 50 {
 					label = label[:47] + "..."
 				}
-				fmt.Fprintf(w, "  %-24s  %-10s  %8s  spans=%-3d  %s\n", ch.Meta.RunID, st, dur, ch.SpanCount, label)
+				if isRemote {
+					fmt.Fprintf(w, "  %-24s  %-10s  %8s  %-9s  %s\n", ch.Meta.RunID, st, dur, formatBytes(ch.SizeBytes), label)
+				} else {
+					fmt.Fprintf(w, "  %-24s  %-10s  %8s  spans=%-3d  %s\n", ch.Meta.RunID, st, dur, ch.SpanCount, label)
+				}
 			}
 		}
 	}

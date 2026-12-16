@@ -2,6 +2,7 @@ package replicator
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"os"
@@ -14,15 +15,24 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	awsconfig "github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
+	"github.com/aws/smithy-go"
+	smithyhttp "github.com/aws/smithy-go/transport/http"
 	"github.com/benbjohnson/litestream"
 	lss3 "github.com/benbjohnson/litestream/s3"
 
 	"github.com/DeNeutoy/drifting/internal/store"
 )
 
+// UploadOptions configures behavior of a single object upload.
+type UploadOptions struct {
+	// IfNotExists sets S3 If-None-Match: * so uploading fails with 412 Precondition Failed
+	// rather than silently overwriting an existing object (e.g. on run_id collision).
+	IfNotExists bool
+}
+
 // ObjectUploader uploads finalized files (compacted SQLite DB, meta.json) to object storage.
 type ObjectUploader interface {
-	UploadFile(ctx context.Context, key string, localPath string, contentType string) error
+	UploadFile(ctx context.Context, key string, localPath string, contentType string, opts ...UploadOptions) error
 }
 
 type s3Uploader struct {
@@ -48,20 +58,47 @@ func newS3Uploader(bucket, region, endpoint string) (*s3Uploader, error) {
 	return &s3Uploader{client: client, bucket: bucket}, nil
 }
 
-func (u *s3Uploader) UploadFile(ctx context.Context, key string, localPath string, contentType string) error {
+func (u *s3Uploader) UploadFile(ctx context.Context, key string, localPath string, contentType string, opts ...UploadOptions) error {
 	f, err := os.Open(localPath)
 	if err != nil {
 		return err
 	}
 	defer f.Close()
 
-	_, err = u.client.PutObject(ctx, &s3.PutObjectInput{
+	var ifNotExists bool
+	for _, o := range opts {
+		if o.IfNotExists {
+			ifNotExists = true
+		}
+	}
+
+	input := &s3.PutObjectInput{
 		Bucket:      aws.String(u.bucket),
 		Key:         aws.String(key),
 		Body:        f,
 		ContentType: aws.String(contentType),
-	})
+	}
+	if ifNotExists {
+		input.IfNoneMatch = aws.String("*")
+	}
+
+	_, err = u.client.PutObject(ctx, input)
+	if err != nil && ifNotExists && isPreconditionFailed(err) {
+		return fmt.Errorf("object already exists at s3://%s/%s (possible run_id collision): %w", u.bucket, key, err)
+	}
 	return err
+}
+
+func isPreconditionFailed(err error) bool {
+	var apiErr smithy.APIError
+	if errors.As(err, &apiErr) && apiErr.ErrorCode() == "PreconditionFailed" {
+		return true
+	}
+	var respErr *smithyhttp.ResponseError
+	if errors.As(err, &respErr) && respErr.HTTPStatusCode() == 412 {
+		return true
+	}
+	return false
 }
 
 type entry struct {
@@ -227,7 +264,7 @@ func (m *Manager) Stop(sessionID string) error {
 	var uploadErr error
 	if uploader != nil {
 		dbKey := path.Join(e.s3Prefix, filepath.Base(e.dbPath))
-		if err := uploader.UploadFile(uploadCtx, dbKey, e.dbPath, "application/vnd.sqlite3"); err != nil {
+		if err := uploader.UploadFile(uploadCtx, dbKey, e.dbPath, "application/vnd.sqlite3", UploadOptions{IfNotExists: true}); err != nil {
 			log.Printf("replicator: finalized db upload failed for %s (%s): %v", sessionID, dbKey, err)
 			uploadErr = fmt.Errorf("upload %s: %w", dbKey, err)
 		} else {

@@ -11,11 +11,12 @@ import (
 )
 
 type fakeUploader struct {
-	mu      sync.Mutex
-	uploads map[string][]byte
+	mu          sync.Mutex
+	uploads     map[string][]byte
+	ifNotExists map[string]bool
 }
 
-func (f *fakeUploader) UploadFile(_ context.Context, key string, localPath string, _ string) error {
+func (f *fakeUploader) UploadFile(_ context.Context, key string, localPath string, _ string, opts ...UploadOptions) error {
 	data, err := os.ReadFile(localPath)
 	if err != nil {
 		return err
@@ -24,8 +25,21 @@ func (f *fakeUploader) UploadFile(_ context.Context, key string, localPath strin
 	defer f.mu.Unlock()
 	if f.uploads == nil {
 		f.uploads = make(map[string][]byte)
+		f.ifNotExists = make(map[string]bool)
+	}
+	var cond bool
+	for _, o := range opts {
+		if o.IfNotExists {
+			cond = true
+		}
+	}
+	if cond {
+		if _, exists := f.uploads[key]; exists {
+			return os.ErrExist
+		}
 	}
 	f.uploads[key] = data
+	f.ifNotExists[key] = cond
 	return nil
 }
 
@@ -67,8 +81,14 @@ func TestStopCheckpointsAndUploadsFinalDB(t *testing.T) {
 	if _, ok := up.uploads["traces/sess-42/trace.db"]; !ok {
 		t.Fatalf("expected finalized trace.db upload, got keys: %v", up.uploads)
 	}
+	if !up.ifNotExists["traces/sess-42/trace.db"] {
+		t.Fatalf("expected finalized trace.db to use conditional IfNotExists upload")
+	}
 	if _, ok := up.uploads["traces/sess-42/meta.json"]; !ok {
 		t.Fatalf("expected finalized meta.json upload")
+	}
+	if up.ifNotExists["traces/sess-42/meta.json"] {
+		t.Fatalf("expected meta.json upload to allow overwrite (IfNotExists=false)")
 	}
 	if _, err := os.Stat(filepath.Join(sessDir, ".done")); err != nil {
 		t.Fatalf("expected .done sentinel to exist: %v", err)
@@ -77,7 +97,7 @@ func TestStopCheckpointsAndUploadsFinalDB(t *testing.T) {
 
 type failingUploader struct{ err error }
 
-func (f *failingUploader) UploadFile(_ context.Context, _ string, _ string, _ string) error {
+func (f *failingUploader) UploadFile(_ context.Context, _ string, _ string, _ string, _ ...UploadOptions) error {
 	return f.err
 }
 

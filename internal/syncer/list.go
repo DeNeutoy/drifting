@@ -257,3 +257,70 @@ func sortRemoteRuns(runs []RemoteRun) {
 		return runs[i].Meta.RunID > runs[j].Meta.RunID
 	})
 }
+
+// ParseS3SessionBase extracts the S3 bucket, base prefix (before <session>/<run>), and session ID
+// from a run-level S3 URI (e.g. s3://bkt/sessions/my-sess/run-1/trace.db or .../live/trace.db).
+func ParseS3SessionBase(s3URI string) (bucket, basePrefix, sessionID string, ok bool) {
+	bkt, key, isS3 := ParseS3URI(s3URI)
+	if !isS3 || bkt == "" {
+		return "", "", "", false
+	}
+	key = strings.Trim(key, "/")
+	for _, suffix := range []string{"/live/trace.db", "/trace.db", "/live"} {
+		if strings.HasSuffix(key, suffix) {
+			key = strings.TrimSuffix(key, suffix)
+			break
+		}
+	}
+	parts := strings.Split(strings.Trim(key, "/"), "/")
+	if len(parts) < 2 {
+		return "", "", "", false
+	}
+	sessionID = parts[len(parts)-2]
+	if sessionID == "" {
+		return "", "", "", false
+	}
+	if len(parts) > 2 {
+		basePrefix = strings.Join(parts[:len(parts)-2], "/")
+	}
+	return bkt, basePrefix, sessionID, true
+}
+
+// ListRemoteChildRuns discovers direct child sub-agent runs in S3 under the same session
+// whose ParentRunID matches parentRunID and Relation == "subagent", sorted chronologically.
+func ListRemoteChildRuns(ctx context.Context, opts ListOptions, parentRunID string) ([]store.RunSummary, error) {
+	if parentRunID == "" || opts.Bucket == "" || opts.SessionFilter == "" {
+		return nil, nil
+	}
+	runs, err := ListRemoteRuns(ctx, opts)
+	if err != nil {
+		return nil, err
+	}
+	return filterChildRemoteRuns(runs, parentRunID), nil
+}
+
+func filterChildRemoteRuns(runs []RemoteRun, parentRunID string) []store.RunSummary {
+	var children []store.RunSummary
+	for _, r := range runs {
+		if r.Meta.RunID == parentRunID {
+			continue
+		}
+		if r.Meta.ParentRunID == parentRunID && r.Meta.Relation == "subagent" {
+			meta := r.Meta
+			if meta.StartTimeNS == 0 && !r.LastModified.IsZero() {
+				meta.StartTimeNS = r.LastModified.UnixNano()
+			}
+			children = append(children, store.RunSummary{
+				Meta:      meta,
+				SizeBytes: r.SizeBytes,
+			})
+		}
+	}
+	sort.Slice(children, func(i, j int) bool {
+		if children[i].Meta.StartTimeNS != children[j].Meta.StartTimeNS {
+			return children[i].Meta.StartTimeNS < children[j].Meta.StartTimeNS
+		}
+		return children[i].Meta.RunID < children[j].Meta.RunID
+	})
+	return children
+}
