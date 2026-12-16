@@ -39,34 +39,9 @@ make build   # produces ./bin/drifting
 
 ---
 
-## How it works
-
-```
-Bounded job / CI / Sandbox                  Operator / Viewer
-  drifting run -- <cmd>                     ┌─────────────────────────────┐
-   ├─ ephemeral OTLP (:0) + env injection   │ drifting tail / ls / export │
-   ├─ stdout/stderr tee + CPU/RSS stats     │  ├─ live: Litestream Follow │
-   └─ git branch/SHA + start/end diffs      │  └─ done: plain .db GET     │
-                    │                       └──────────────┬──────────────┘
-Sidecar / Multi-app │                                      │
-  drifting daemon (:4318)                                  ▼
-   └─ OTLP traces + logs ──► local SQLite (WAL) ──► S3 / R2 / GCS
-                               WAL frames / .db     <prefix>/<session>/<run>/
-                                                      ├─ live/trace.db
-                                                      ├─ trace.db (final)
-                                                      └─ meta.json
-```
-
-- **Zero custom SDK:** Drifting captures OpenTelemetry traces and logs out of the box, with no custom SDK. Just point any OTel app at `:4318` and start tracing.
-- **2 modes:** `drifting run` for wrapping any command or OTel-instrumented agent, and `drifting daemon` for long-lived applications or CI/sandbox environments.
-- **Self-contained `drifting run`:** Spins up an ephemeral in-process OTLP endpoint, tees stdout/stderr, captures exit code + git diffs + RSS/CPU, streams live to S3, and flushes cleanly on exit - no background daemon needed for CI or sandboxes.
-- **Crash-independent logging to S3:** While active, Litestream streams WAL frames (~1s live tailing). On finish, the WAL is checkpointed and uploaded as a single standalone `trace.db` readable directly by `sqlite3` or DuckDB directly.
-
----
-
 ## Quickstart
 
-### Mode 1: Wrap any command (`drifting run`, zero daemon needed)
+### Mode 1: Wrap any command (`drifting run`)
 
 ```bash
 # Run any command or OTel-instrumented agent - OTLP env vars are injected automatically
@@ -179,6 +154,32 @@ Both `drifting run` and `drifting daemon` read this config automatically. The sa
 ```
 
 ---
+
+## How it works
+
+```
+Bounded job / CI / Sandbox                  Operator / Viewer
+  drifting run -- <cmd>                     ┌─────────────────────────────┐
+   ├─ ephemeral OTLP (:0) + env injection   │ drifting tail / ls / export │
+   ├─ stdout/stderr tee + CPU/RSS stats     │  ├─ live: Litestream Follow │
+   └─ git branch/SHA + start/end diffs      │  └─ done: plain .db GET     │
+                    │                       └──────────────┬──────────────┘
+Sidecar / Multi-app │                                      │
+  drifting daemon (:4318)                                  ▼
+   └─ OTLP traces + logs ──► local SQLite (WAL) ──► S3 / R2 / GCS
+                               WAL frames / .db     <prefix>/<session>/<run>/
+                                                      ├─ live/trace.db
+                                                      ├─ trace.db (final)
+                                                      └─ meta.json
+```
+
+- **Zero custom SDK:** Drifting captures OpenTelemetry traces and logs out of the box, with no custom SDK. Just point any OTel app at `:4318` and start tracing.
+- **2 modes:** `drifting run` for wrapping any command or OTel-instrumented agent, and `drifting daemon` for long-lived applications or CI/sandbox environments.
+- **Self-contained `drifting run`:** Spins up an ephemeral in-process OTLP endpoint, tees stdout/stderr, captures exit code + git diffs + RSS/CPU, streams live to S3, and flushes cleanly on exit - no background daemon needed for CI or sandboxes.
+- **Crash-independent logging to S3:** While active, Litestream streams WAL frames (~1s live tailing). On finish, the WAL is checkpointed and uploaded as a single standalone `trace.db` readable directly by `sqlite3` or DuckDB directly.
+
+---
+
 
 ## Sessions, Runs & Inactivity Timeout
 
