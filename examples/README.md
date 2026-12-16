@@ -6,7 +6,7 @@ All examples use **standard `opentelemetry-sdk`** with zero custom `drifting` SD
 
 Simulates one agent debugging a failing test, emitting nested spans + correlated logs:
 
-**Option A — Zero-daemon one-liner (`drifting run`):**
+**Option A - Zero-daemon one-liner (`drifting run`):**
 ```bash
 # Automatically injects OTLP env vars, captures stdout/stderr, git diff, and CPU/RSS
 ./bin/drifting run --session fix-auth-bug -- uv run examples/agent_demo.py --session fix-auth-bug
@@ -20,7 +20,7 @@ Simulates one agent debugging a failing test, emitting nested spans + correlated
 ./bin/drifting export <run_id> -o trace.json
 ```
 
-**Option B — Long-lived daemon + live `drifting tail`:**
+**Option B - Long-lived daemon + live `drifting tail`:**
 ```bash
 # Terminal 1: start daemon
 ./bin/drifting daemon --session-timeout 15s
@@ -38,15 +38,15 @@ OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:4318 uv run examples/agent_demo.py 
 
 Runs 4 coding tasks across 2 models (`claude-sonnet` vs `gpt-4o-mini`) using pure standard OTLP, letting you compare `drifting run` vs `drifting daemon` directly, then query results with DuckDB's `sqlite_scanner` (zero ETL, local or S3).
 
-**Option A — Wrapped as one self-contained run (`drifting run`):**
-Captures all 8 eval traces in a single `trace.db` alongside stdout/stderr, exit code, CPU/RSS, and git diffs — finalizing and uploading to S3 immediately on exit:
+**Option A - Wrapped as one self-contained run (`drifting run`):**
+Captures all 8 eval traces in a single `trace.db` alongside stdout/stderr, exit code, CPU/RSS, and git diffs - finalizing and uploading to S3 immediately on exit:
 ```bash
 ./bin/drifting run --session eval-suite -- uv run examples/eval_suite.py
 ./bin/drifting show --session eval-suite
 uv run examples/query_duckdb.py --session eval-suite
 ```
 
-**Option B — Pure OTLP daemon (`drifting daemon`):**
+**Option B - Pure OTLP daemon (`drifting daemon`):**
 Routes each `(task, model)` into 8 separate `trace.db` runs grouped into 4 `eval-<task>` sessions, finalizing automatically after `--session-timeout`:
 ```bash
 # Terminal 1: start daemon (local-only, or set DRIFTING_S3_BUCKET to stream to S3)

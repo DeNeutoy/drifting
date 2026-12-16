@@ -1,12 +1,12 @@
 # Examples
 
-All examples in `examples/` use **standard `opentelemetry-sdk`** with zero custom `drifting` SDK imports and PEP 723 inline dependencies, so `uv run` handles everything automatically.
+All examples in `examples/` use **standard `opentelemetry-sdk`**. Drifting does not require any custom `drifting` SDK imports.
 
 ---
 
 ## 1. Single Coding-Agent Trace (`agent_demo.py`)
 
-Simulates a coding agent debugging a failing test, emitting nested spans (`agent.task`, `llm.completion`, `tool.read_file`, `tool.bash`, `tool.edit_file`) and span-correlated logs.
+Here we are simulating a coding agent debugging a failing test, emitting nested spans (`agent.task`, `llm.completion`, `tool.read_file`, `tool.bash`, `tool.edit_file`) and span-correlated logs.
 
 === "Zero-daemon (`drifting run`)"
 
@@ -44,7 +44,7 @@ Runs 4 coding tasks across 2 models (`claude-sonnet` vs `gpt-4o-mini`) using pur
 
 === "Wrapped single run (`drifting run`)"
 
-    Captures all 8 eval traces in one self-contained `trace.db` alongside `stdout`/`stderr`, exit code, CPU/RSS, and git diffs — finalizing and uploading to S3 immediately on exit:
+    Captures all 8 eval traces in one self-contained `trace.db` alongside `stdout`/`stderr`, exit code, CPU/RSS, and git diffs - finalizing and uploading to S3 immediately on exit:
 
     ```bash
     drifting run --session eval-suite -- uv run examples/eval_suite.py

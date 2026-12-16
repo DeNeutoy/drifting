@@ -1,10 +1,10 @@
-# Drifting — Architecture
+# Drifting - Architecture
 
 A local-first, S3-streamed flight recorder for OpenTelemetry traces and logs.
 
 ## Overview
 
-Two workflows in one static Go binary (`drifting`) connected by SQLite + S3—no ingest server, Postgres, ClickHouse, or custom SDK required:
+Two workflows in one static Go binary (`drifting`) connected by SQLite + S3 - no ingest server, Postgres, ClickHouse, or custom SDK required:
 
 ```
 Producer (two modes)                        Viewer / Operator Terminal

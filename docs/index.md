@@ -1,10 +1,18 @@
 # Drifting
+**Drifting is a serverless, streaming flight recorder for agent traces.**
 
-**Local-first, S3-streamed flight recorder for OpenTelemetry traces, logs, and command runs.**
+Drifting combines:
+- standard OpenTelemetry (OTLP/HTTP) traces and logs
+- wrapped command `stdout`/`stderr`
+- git diffs
+- process stats
+into self-contained SQLite files that stream live to S3 via [Litestream](https://litestream.io/) (~1s latency) and compact into plain, standalone `.db` objects when a run finishes.
 
-Drifting turns standard OpenTelemetry (OTLP/HTTP) traces and logs—plus wrapped command `stdout`/`stderr`, git diffs, and process stats—into self-contained SQLite files that stream live to S3 via [Litestream](https://litestream.io/) (~1s latency) and compact into plain, standalone `.db` objects when a run finishes.
-
-No Postgres, ClickHouse, Kafka, ingest server, or custom SDK required. Wrap any command with `drifting run -- <cmd>` (or run `drifting daemon` on `:4318`), watch live from S3 in your terminal, and inspect or query runs directly with `drifting show`, `sqlite3`, DuckDB, or [Perfetto](https://ui.perfetto.dev).
+This allows you to:
+- live-tail traces and logs as they arrive, with no SDK or server required
+- query completed runs directly with `sqlite3`, DuckDB, or export to view in [Perfetto](https://ui.perfetto.dev)
+- share single single files with encapsulated context and sub-agent lineage
+- Inspect artifacts from completed runs
 
 ---
 
@@ -61,26 +69,24 @@ flowchart LR
   FINAL --> SQL
 ```
 
-- **Single static binary:** Pure Go + pure-Go SQLite (`modernc.org/sqlite`), no CGO or external runtime dependencies.
-- **Zero custom SDK:** Works with standard `OTEL_EXPORTER_OTLP_ENDPOINT` (Protobuf or JSON, with gzip) on `/v1/traces` and `/v1/logs`.
-- **Two complementary modes:** Use `drifting run -- <cmd>` for bounded jobs, agents, CI, and sandboxes (zero daemon needed), or `drifting daemon` for long-lived multi-app OTLP ingestion.
-- **Dual-format S3 storage:** Litestream streams live WAL frames while active, then checkpoints and uploads a plain, standalone `trace.db` readable without Litestream.
+- **2 modes:** `drifting run` for wrapping any command or OTel-instrumented agent, and `drifting daemon` for long-lived applications or CI/sandbox environments.
+- **Crash-independent logging to S3:** While active, Litestream streams WAL frames (~1s live tailing). On finish, the WAL is checkpointed and uploaded as a single standalone `trace.db` readable directly by `sqlite3` or DuckDB directly.
 
 ---
 
-## Why not just the OpenTelemetry Collector?
+## Why not use an OpenTelemetry Collector?
 
-Both listen on `:4318` and offload OTLP from your process, but the [OpenTelemetry Collector](https://opentelemetry.io/docs/collector/) is a **router to an observability backend**, whereas Drifting is a **self-contained flight recorder where S3 + SQLite *is* the backend**.
+Both listen on `:4318` and offload OTLP from your process, but the [OpenTelemetry Collector](https://opentelemetry.io/docs/collector/) is a **router to an observability backend**, whereas Drifting is a **self-contained flight recorder where S3 + SQLite *is* the backend**. This allows you to:
 
-- **Query-ready artifacts, not raw S3 dumps:** Every finished run is an indexed SQLite `.db` immediately queryable with `sqlite3`, DuckDB, or `drifting show`, exportable to Perfetto, and portable enough to share directly via an `s3://` link.
-- **Live streaming over S3 (~1s):** Tail an agent running inside a locked-down container, CI runner, or sandbox using only an S3 bucket—no inbound ports, Kafka, ClickHouse, or Tempo cluster.
+- **Query-ready artifacts:** Every finished run is an indexed SQLite `.db` immediately queryable with `sqlite3`, DuckDB, or `drifting show`, exportable to Perfetto, and portable enough to share directly via an `s3://` link.
+- **Live streaming over S3 (~1s):** Drifting allows you to live-tail an agent running inside a locked-down container, CI runner, or sandbox using only an S3 bucket. This enables extreme portability to everywhere you want your agents to run (CI, Sandboxes, etc.)
 - **Correlated local context:** `drifting run` captures raw `stdout`/`stderr`, exit codes, CPU/RSS samples, and start/end `git diff` patches alongside OTLP spans in the same `.db`, organized into `session_id` → `run_id` → `parent_run_id` lineage.
 
 ---
 
 ## Next steps
 
-- [Quickstart](quickstart.md) — run your first trace in under a minute
-- [CLI Reference](cli.md) — full command & flag documentation
-- [Storage & Querying](storage-and-querying.md) — schema, S3 lifecycle, DuckDB, and Perfetto
-- [Examples](examples.md) — coding agent demo, multi-model eval suite, and DuckDB analytics
+- [Quickstart](quickstart.md) - run your first trace in under a minute
+- [CLI Reference](cli.md) - full command & flag documentation
+- [Storage & Querying](storage-and-querying.md) - schema, S3 lifecycle, DuckDB, and Perfetto
+- [Examples](examples.md) - coding agent demo, multi-model eval suite, and DuckDB analytics

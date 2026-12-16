@@ -44,13 +44,13 @@ drifting export <run_id> -o trace.json
 For long-lived apps, multiple services, or live-tailing across sessions, run the pure-OTLP daemon on `:4318`:
 
 ```bash
-# Terminal 1 — start the OTLP + Litestream daemon
+# Terminal 1 - start the OTLP + Litestream daemon
 drifting daemon --session-timeout 15s
 
-# Terminal 2 — live-tail spans and logs as they arrive
+# Terminal 2 - live-tail spans and logs as they arrive
 drifting tail --session fix-auth-bug
 
-# Terminal 3 — point any standard OTel app at :4318
+# Terminal 3 - point any standard OTel app at :4318
 OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:4318 uv run examples/agent_demo.py --session fix-auth-bug
 ```
 

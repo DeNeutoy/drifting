@@ -1,10 +1,20 @@
 # Drifting
 
-**Local-first, S3-streamed flight recorder for OpenTelemetry traces, logs, and command runs.**
+**Drifting is a serverless, streaming flight recorder for agent traces.**
 
-Drifting turns standard OpenTelemetry (OTLP/HTTP) traces and logs—plus wrapped command stdout/stderr, git diffs, and process stats—into self-contained SQLite files that stream live to S3 via [Litestream](https://litestream.io/) (~1s latency) and compact into plain, standalone `.db` objects when a run finishes.
+Drifting combines:
+- standard OpenTelemetry (OTLP/HTTP) traces and logs
+- wrapped command stdout/stderr
+- git diffs and process stats
 
-No Postgres, ClickHouse, Kafka, ingest server, or custom SDK required—wrap any command with `drifting run -- <cmd>` (or run `drifting daemon` on `:4318`), watch live from S3 in your terminal, and query completed runs directly with `sqlite3`, DuckDB, or [Perfetto](https://ui.perfetto.dev).
+into self-contained SQLite files that stream live to S3 via [Litestream](https://litestream.io/) (~1s latency) and compact into plain, standalone `.db` objects when a run finishes.
+
+This allows you to:
+- live-tail traces and logs as they arrive, with no SDK or server required
+- query completed runs directly with `sqlite3`, DuckDB, or export to view in [Perfetto](https://ui.perfetto.dev)
+- share single single files with encapsulated context and sub-agent lineage
+- Inspect artifacts from completed runs
+
 
 ---
 
@@ -47,20 +57,10 @@ Sidecar / Multi-app │                                      │
                                                       └─ meta.json
 ```
 
-- **Single static binary:** Pure Go + pure-Go SQLite (`modernc.org/sqlite`), no CGO or external runtime dependencies.
-- **Zero custom SDK:** Works with standard `OTEL_EXPORTER_OTLP_ENDPOINT` (Protobuf or JSON, with gzip) on `/v1/traces` and `/v1/logs`.
-- **Self-contained `drifting run`:** Spins up an ephemeral in-process OTLP endpoint, tees stdout/stderr, captures exit code + git diffs + RSS/CPU, streams live to S3, and flushes cleanly on exit—no background daemon needed for CI or sandboxes.
-- **Crash-independent & dual-format S3:** While active, Litestream streams WAL frames (~1s live tailing). On finish, the WAL is checkpointed and uploaded as a single standalone `trace.db` readable directly by `sqlite3` or DuckDB without Litestream.
-
----
-
-## Why not just the OpenTelemetry Collector?
-
-Both listen on `:4318` and offload OTLP from your process, but they solve different problems: the [OpenTelemetry Collector](https://opentelemetry.io/docs/collector/) is a **router to an observability backend**, whereas Drifting is a **self-contained flight recorder where S3 + SQLite *is* the backend**.
-
-- **Query-ready artifacts, not raw S3 dumps:** The OTel Collector's S3 exporter flushes time-bucketed JSON/protobuf blobs that require Athena/Glue/ETL to query. Drifting writes an indexed SQLite `.db` per run—immediately queryable with `sqlite3` or DuckDB, exportable to Perfetto, and portable enough to attach to a bug report or share in Slack.
-- **Live streaming over S3 (~1s):** You can live-tail an agent running inside a locked-down container, CI runner, or sandbox using only an S3 bucket—no inbound ports, Kafka, ClickHouse, or Tempo cluster.
-- **Rich local context + session lifecycle:** `drifting run` correlates OTLP spans with raw stdout/stderr, exit codes, CPU/RSS samples, and start/end `git diff` patches in the same `.db`, organized into `session_id` → `run_id` → `parent_run_id` lineage.
+- **Zero custom SDK:** Drifting captures OpenTelemetry traces and logs out of the box, with no custom SDK. Just point any OTel app at `:4318` and start tracing.
+- **2 modes:** `drifting run` for wrapping any command or OTel-instrumented agent, and `drifting daemon` for long-lived applications or CI/sandbox environments.
+- **Self-contained `drifting run`:** Spins up an ephemeral in-process OTLP endpoint, tees stdout/stderr, captures exit code + git diffs + RSS/CPU, streams live to S3, and flushes cleanly on exit - no background daemon needed for CI or sandboxes.
+- **Crash-independent logging to S3:** While active, Litestream streams WAL frames (~1s live tailing). On finish, the WAL is checkpointed and uploaded as a single standalone `trace.db` readable directly by `sqlite3` or DuckDB directly.
 
 ---
 
@@ -69,7 +69,7 @@ Both listen on `:4318` and offload OTLP from your process, but they solve differ
 ### Mode 1: Wrap any command (`drifting run`, zero daemon needed)
 
 ```bash
-# Run any command or OTel-instrumented agent — OTLP env vars are injected automatically
+# Run any command or OTel-instrumented agent - OTLP env vars are injected automatically
 ./bin/drifting run --session fix-auth-bug -- uv run examples/agent_demo.py --session fix-auth-bug
 
 # Inspect recorded runs (spans, logs, git metadata, diffs) or export to Perfetto
@@ -81,38 +81,81 @@ Both listen on `:4318` and offload OTLP from your process, but they solve differ
 ### Mode 2: Long-lived daemon (`drifting daemon` + live `drifting tail`)
 
 ```bash
-# Terminal 1 — start the background OTLP receiver
+# Terminal 1 - start the drifting daemon (background OTel receiver)
 ./bin/drifting daemon --session-timeout 15s
 
-# Terminal 2 — live-tail spans and logs as they arrive
+# Terminal 2 (optional) - live-tail spans and logs as they arrive
 ./bin/drifting tail --session fix-auth-bug
 
-# Terminal 3 — point any OTel app at :4318
+# Terminal 3 - point any OTel app at the drifting daemon's :4318 endpoint
 OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:4318 uv run examples/agent_demo.py --session fix-auth-bug
+```
+
+---
+
+## Inspecting Runs (`drifting show`)
+
+`drifting show` allows you to inspect any recorded run (local or remote) directly in your terminal - metadata, indented span tree, chronological logs and OpenTelemetry events, process RSS/CPU stats, child sub-agents, and captured git diffs. Works with run IDs, `--session`, local `.db` paths, or `s3://` URIs (even while a run is still live):
+
+```bash
+# Inspect the latest run in a session, or a specific run ID
+drifting show --session fix-auth-bug
+drifting show 20261215-073307-3f3a08
+
+# Filter to spans, logs, or structured OTel events only
+drifting show --session fix-auth-bug --only events
+
+# Print a captured artifact (e.g. git diff) to stdout
+drifting show --session fix-auth-bug --artifact git.diff.end
+
+# Inspect directly from S3 (finalized trace.db or live Litestream replica)
+drifting show s3://my-drifting-bucket/sessions/...
+```
+
+Example output:
+
+```text
+Run:      fix-auth-bug/20261215-073307-3f3a08
+Status:   finished (exit=0)  duration=995ms
+Started:  2026-12-14 23:33:07 PST
+Command:  uv run examples/agent_demo.py --session fix-auth-bug
+Git:      main @ 94557b53944a (dirty)
+Process:  peak_rss=2.5MB  peak_cpu=0.0%  samples=1
+Remote:   s3://my-drifting-bucket/sessions/fix-auth-bug/20261215-073307-3f3a08/trace.db
+
+Spans (7):
+  OK   agent.task                           502ms  repo=acme/api task.id=fix-auth-bug
+    OK   llm.completion                        86ms  gen_ai.request.model=claude-sonnet gen_ai.usage.input_tokens=1240
+    OK   tool.read_file                        35ms  file.path=auth/tokens.py lines=142
+    ERR  tool.bash                             99ms  msg="exit code 1"  cmd=pytest tests/test_auth.py exit_code=1
+    OK   llm.completion                        97ms  gen_ai.request.model=claude-sonnet gen_ai.usage.input_tokens=2380
+    OK   tool.edit_file                        33ms  diff.lines=14 file.path=auth/tokens.py
+    OK   tool.bash                             87ms  cmd=pytest tests/test_auth.py exit_code=0
+
+Logs (8):
+  23:33:08.243  EVT   [span=b45b62b4]  gen_ai.user.message  {"content":"Fix expired JWT refresh race condition"}
+  23:33:08.378  EVT   [span=ac8424cb]  agent.plan  {"steps":["inspect auth/tokens.py","reproduce with pytest"]}
+  23:33:08.514  ERROR [span=d221ca34]  FAILED tests/test_auth.py::test_concurrent_refresh - AssertionError: 401 != 200
+  23:33:08.648  EVT   [span=08c1a184]  agent.file.edited  {"diff_lines":14,"path":"auth/tokens.py"}
+  23:33:08.737  INFO  [span=5e3f0e40]  12 passed in 0.74s
+
+Artifacts (1):
+  git.diff.end          text/x-diff       1.2 KB
+  (inspect with: drifting show 20261215-073307-3f3a08 --artifact <key>)
 ```
 
 ---
 
 ## Streaming to S3 (or R2 / MinIO)
 
-Run the interactive setup wizard (writes `~/.drifting/config.yaml`; standard AWS SDK credentials from `~/.aws` or environment variables are used automatically):
+By default, Drifting logs to a local SQLite file. However, the main purpose of Drifting is to stream traces to S3. To do this, you need to specify an S3 bucket and prefix.
+
+Run `drifting configure` to write `~/.drifting/config.yaml` (standard AWS SDK credentials from `~/.aws` or environment variables are used automatically):
 
 ```bash
 drifting configure
 # or non-interactively:
 drifting configure --bucket my-drifting-bucket --region us-east-1 --prefix sessions
-```
-
-Or create `~/.drifting/config.yaml` manually:
-
-```yaml
-storage:
-  type: s3
-  bucket: my-drifting-bucket
-  region: us-east-1
-  prefix: sessions
-  # endpoint: https://<account>.r2.cloudflarestorage.com  # optional for R2 / MinIO
-session_timeout: 2m
 ```
 
 Or configure via environment variables:
@@ -125,19 +168,21 @@ export DRIFTING_S3_PREFIX=sessions
 # export DRIFTING_SESSION_TIMEOUT=2m
 ```
 
-Both `drifting run` and `drifting daemon` read this config automatically. Then tail live from another machine:
+Both `drifting run` and `drifting daemon` read this config automatically. The same quickstart example from above will now stream to S3, allowing you to tail the running process logs/ OTLP traces live from another machine:
 
 ```bash
-drifting tail --bucket my-drifting-bucket --prefix sessions
-# Filter to one session:
-drifting tail --bucket my-drifting-bucket --prefix sessions --session fix-auth-bug
+# Run any command or OTel-instrumented agent - OTLP env vars are injected automatically
+./bin/drifting run --session fix-auth-bug -- uv run examples/agent_demo.py
+
+# Tail the running process logs/ OTLP traces live from another machine
+./bin/drifting tail --bucket my-drifting-bucket --prefix sessions
 ```
 
 ---
 
 ## Sessions, Runs & Inactivity Timeout
 
-Coding agents and interactive workflows don't map cleanly to a single process exit—you might pause a conversation and resume (or fork) it days later. Drifting separates logical **sessions** from immutable **runs**:
+Coding agents and interactive workflows don't map cleanly to a single process exit - you might pause a conversation and resume (or fork) it days later. Drifting separates logical **sessions** from immutable **runs**:
 
 | Concept | Meaning | Storage path |
 |---|---|---|
@@ -158,7 +203,7 @@ In daemon mode, traffic arriving within `--session-timeout` (default `2m`) appen
 ## CLI Reference
 
 ```bash
-# Wrap a command (ephemeral OTLP + stdout/stderr + git diffs + CPU/RSS + S3 flush)
+# Wrap a command to enable automatic OTLP tracing, stdout/stderr, git diffs, CPU/RSS, and S3 streaming
 drifting run [--session ID] [--parent RUN_ID] [--prefix PFX] [--no-git] [--quiet] -- <cmd...>
 
 # Start the long-lived OTLP + Litestream daemon
@@ -206,21 +251,19 @@ uv run examples/query_duckdb.py --s3 s3://my-drifting-bucket/sessions
 
 ---
 
-## Releasing
+## Why not use an OpenTelemetry Collector?
 
-Pushing a semver tag triggers `.github/workflows/release.yml` (GoReleaser), which tests, cross-compiles `darwin`/`linux` (`amd64`/`arm64`) tarballs + `checksums.txt`, and publishes a GitHub Release picked up automatically by `install.sh`:
+Both listen on `:4318` and offload OTLP from your process, but they solve different problems: the [OpenTelemetry Collector](https://opentelemetry.io/docs/collector/) is a **router to an observability backend**, whereas Drifting is a **self-contained flight recorder where S3 + SQLite *is* the backend**.
 
-```bash
-git tag v0.1.0
-git push origin v0.1.0
-```
+- **Query-ready artifacts** The OTel Collector's S3 exporter flushes time-bucketed JSON/protobuf blobs that require Athena/Glue/ETL to query. Drifting writes an indexed SQLite `.db` per run - immediately queryable with `sqlite3` or DuckDB, exportable to Perfetto, and portable enough to attach to a bug report or share in Slack.
+- **Live streaming over S3 (drifting tail):** Drifting allows you to live-tail an agent running inside a locked-down container, CI runner, or sandbox using only an S3 bucket. This enables extreme portability to everywhere you want your agents to run (CI, Sandboxes, etc.)
+- **Rich local context + session lifecycle:** `drifting run` correlates OTLP spans with raw stdout/stderr, exit codes, CPU/RSS samples, and start/end `git diff` patches in the same `.db`, organized into `session_id` → `run_id` → `parent_run_id` lineage.
 
----
+
 
 ## Further Reading
 
-- [Documentation Site](https://deneutoy.github.io/drifting/) — full Zensical docs (`make docs-serve` to preview locally)
-- [Examples](examples/README.md) — single-agent demo, multi-task eval suite (`eval_suite.py`), and cross-session DuckDB analytics from local disk or S3 (`query_duckdb.py`)
-- [Architecture](docs/architecture.md) — system diagram, S3 lifecycle, and configuration details
-- [Plan & Roadmap](docs/plan.md) — design overview and future roadmap
-- [Changelog](CHANGELOG.md) — release history and notable changes
+- [Documentation Site](https://deneutoy.github.io/drifting/)
+- [Examples](examples/README.md) - single-agent demo, multi-task eval suite (`eval_suite.py`), and cross-session DuckDB analytics from local disk or S3 (`query_duckdb.py`)
+- [Architecture](docs/architecture.md) - system diagram, S3 lifecycle, and configuration details
+- [Changelog](CHANGELOG.md) - release history and notable changes

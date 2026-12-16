@@ -2,7 +2,7 @@
 
 ## Sessions, Runs & Inactivity Timeout
 
-Coding agents and interactive workflows rarely map to a single process exit—you might pause a conversation and resume (or fork) it days later. Drifting separates logical **sessions** from immutable **runs**:
+Coding agents and interactive workflows rarely map to a single process exit - you might pause a conversation and resume (or fork) it days later. Drifting separates logical **sessions** from immutable **runs**:
 
 | Concept | Meaning | Storage path |
 |---|---|---|

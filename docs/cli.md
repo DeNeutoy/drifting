@@ -44,7 +44,7 @@ drifting run [flags] -- <command...>
 - `OTEL_EXPORTER_OTLP_LOGS_ENDPOINT` (`.../v1/logs`)
 - `OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf`
 - `DRIFTING_SESSION_ID`, `DRIFTING_RUN_ID`
-- `DRIFTING_CONTEXT` (`session=<session_id>,run=<run_id>,depth=<n>`) — inherited automatically by nested `drifting run` sub-agents (and forwardable to remote containers) to link `parent_run_id` with `relation=subagent` without sharing a SQLite file
+- `DRIFTING_CONTEXT` (`session=<session_id>,run=<run_id>,depth=<n>`) - inherited automatically by nested `drifting run` sub-agents (and forwardable to remote containers) to link `parent_run_id` with `relation=subagent` without sharing a SQLite file
 
 ---
 
@@ -69,7 +69,7 @@ drifting daemon [--otlp-addr 127.0.0.1:4318] [--session-timeout 2m] [--config PA
 
 ## `drifting show`
 
-Inspect a run in the terminal — metadata, remote/live S3 URIs, indented span tree, chronologically sorted logs, process stats, and captured artifacts.
+Inspect a run in the terminal - metadata, remote/live S3 URIs, indented span tree, chronologically sorted logs, process stats, and captured artifacts.
 
 ```bash
 drifting show <run_id|session/run|path|s3://...> [--only all|spans|logs|events] [--artifact KEY]
